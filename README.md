@@ -325,8 +325,11 @@ Screenshots go out as JPEG q92 at 1568px, which is where Anthropic downscales an
 A **look** costs a model call. A **sense** — the screen crushed to a 48×48 grey grid — costs about 50 ms and no money, almost all of it the screen grab itself; the downsample is 2 ms. So the watcher only ever senses, a few times a second, and spends a look when the picture has moved and then gone still. Three things keep it cheap and quiet:
 
 - Every answer is deduplicated on the question itself, so clicking an option, moving the mouse or a timer ticking down re-reads nothing, and he never says the same answer twice.
-- His own captions are on the screen he's watching, so answering would otherwise trigger a look at his own words. He holds still while speaking and re-baselines afterwards.
 - A failed look is retried, and a page mid-draw is never read half-finished.
+- **He keeps watching while he talks, and stops mid-sentence when the next question appears.** He used to go deliberately blind while speaking, because his own captions are on the screen he's watching — and that turned out to be the slowest thing about the mode. An answer plus its reason takes a couple of seconds to say, and a question that arrived during them sat there unanswered for all of them.
+- **He never reads the question out.** You're looking straight at it. The run-up comes off the answer too, so "the correct answer is B" is spoken as "B" — three words saved on every question in a paper.
+
+The interruption is deliberately late: he stops talking once the *new answer is in his hand*, not the moment the screen moves. A movement might turn out to be his own subtitles, and cutting himself off for those would be worse than letting him finish. One invariant holds however the screen behaves — he never stops talking without immediately having something to say.
 
 ### Tuning it
 
@@ -334,12 +337,15 @@ The scale is much finer than it looks, and the case that sets it is the quiet on
 
 ```bash
 BOOGEYMAN_STUDY_MOVED=0.0005     # 8x the worst noise, a third of the weakest real signal
-BOOGEYMAN_STUDY_POLL=0.3         # seconds between senses
+BOOGEYMAN_STUDY_POLL=0.15        # seconds between senses
 BOOGEYMAN_STUDY_SETTLE=2         # senses it must hold still before he reads
-BOOGEYMAN_STUDY_COOLDOWN=1.2     # floor between looks
-BOOGEYMAN_STUDY_SWEEP=30         # he looks anyway this often
+BOOGEYMAN_STUDY_COOLDOWN=0.6     # floor between looks
+BOOGEYMAN_STUDY_SWEEP=30         # he looks anyway this often (never while he's talking)
+BOOGEYMAN_STUDY_SPEAKING=2.0     # how much the bar rises while his own captions are on screen
 BOOGEYMAN_SCREEN=0               # which monitor; 0 is the primary, never the union of all of them
 ```
+
+`SPEAKING` is the one number here that's a judgement rather than a measurement: how much his own captions move the grid depends on where the window is, and on whether it's even on the screen being watched. It leans eager — at `2.0` the bar sits at 0.0010 and a new question, which drifts about 0.0016, still clears it mid-sentence. Being too eager costs a look and no words, because the dedup catches it. Being too deaf costs the thing you turned the mode on for. As a backstop he looks once more the moment he goes quiet, in case the raised bar hid something.
 
 **Don't raise `MOVED` to something that "looks safe".** It was first guessed at 0.010, and the result was a Boogeyman that answered question one and then silently never noticed question two — the one failure mode that looks exactly like success. There's a test pinning it inside the measured band for that reason.
 
@@ -440,7 +446,7 @@ A note on `hands.py` and `eyes.py`: he hears you through a microphone and decide
 ## Development
 
 ```bash
-make test     # Python tests (226), Rust clippy, TypeScript build
+make test     # Python tests (244), Rust clippy, TypeScript build
 make build    # release build (.deb + AppImage); bundling the Python brain is still to come
 make clean    # remove build output and the venv
 ```

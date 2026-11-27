@@ -59,6 +59,43 @@ def test_none_is_not_over_eager(text):
     assert not st.NONE.match(text)
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("The answer is B. Accra", "B. Accra"),
+    ("the correct answer is Mitochondria", "Mitochondria"),
+    ("The correct option would be: C", "C"),
+    ("Answer: 42", "42"),
+    ("ANS - Jupiter", "Jupiter"),
+    ("The best choice is photosynthesis", "photosynthesis"),
+])
+def test_bare_strips_the_run_up(raw, want):
+    """Three wasted words in front of somebody trying to get through a paper."""
+    assert st.bare(raw) == want
+
+
+@pytest.mark.parametrize("raw", [
+    "B. Accra",
+    "Choice theory",            # begins with a lead-in word, but isn't one
+    "Option pricing models",
+    "Answer stems from the enzyme",
+    "42",
+])
+def test_bare_leaves_a_real_answer_alone(raw):
+    assert st.bare(raw) == raw
+
+
+def test_bare_never_empties_an_answer():
+    """If the run-up was the whole answer, keep it rather than go silent."""
+    assert st.bare("The answer is") == "The answer is"
+
+
+def test_the_question_is_never_spoken(monkeypatch):
+    """He is looking straight at the question. Reading it back wastes the seconds he came for."""
+    fake = Fake([ONE])
+    run(fake, monkeypatch)
+    assert "Capital of Ghana" not in fake.said[0], fake.said
+    assert fake.said[0].startswith("B. Accra")
+
+
 def test_key_ignores_rewording_noise():
     assert st.key_of("Capital of Ghana?") == st.key_of("  capital of ghana  ")
     assert st.key_of("Q7: Capital of Ghana!") != st.key_of("Capital of Nigeria")
@@ -122,6 +159,7 @@ class Fake:
         self.looks = 0
         self.said: list[str] = []
         self.events: list[tuple] = []
+        self.hushed = 0
 
     async def grab(self, which=None):
         return b"shot-%d" % self.screen
@@ -138,6 +176,9 @@ class Fake:
     async def say(self, text):
         self.said.append(text)
 
+    async def hush(self):
+        self.hushed += 1
+
     async def emit(self, kind, payload):
         self.events.append((kind, payload))
 
@@ -151,7 +192,7 @@ def run(fake, monkeypatch, steps=14, quiet=None, between=None):
     monkeypatch.setattr(st, "COOLDOWN", 0.0)
 
     async def go():
-        s = st.Study(fake.look, fake.say, fake.emit, quiet=quiet)
+        s = st.Study(fake.look, fake.say, fake.emit, quiet=quiet, hush=fake.hush)
         assert await s.start() == "Watching your screen, boss."
         for i in range(steps):
             await asyncio.sleep(0)
@@ -218,12 +259,81 @@ def test_an_answerless_reply_is_not_spoken(monkeypatch):
     assert fake.said == []
 
 
-def test_he_does_not_look_while_he_is_talking(monkeypatch):
-    """His captions are on the screen he is watching, so looking then reads his own words."""
+def test_he_keeps_watching_while_he_talks(monkeypatch):
+    """He used to go blind while speaking, and that was the slowest thing about the mode.
+
+    An answer plus its reason takes a couple of seconds to say. A question that arrived during
+    them used to sit there unanswered for all of them, which is exactly the complaint: the mode
+    could not keep up with the next question.
+    """
+    fake = Fake([ONE, TWO])
+
+    def flip(i, f):
+        if i == 6:
+            f.screen = 1
+
+    run(fake, monkeypatch, steps=30, quiet=lambda: False, between=flip)
+    assert len(fake.said) == 2, f"missed the next question while talking: {fake.said}"
+    assert "Jupiter" in fake.said[1]
+
+
+def test_a_new_question_cuts_off_the_explanation(monkeypatch):
+    """What he is still saying is about a question that has left the screen."""
+    fake = Fake([ONE, TWO])
+
+    def flip(i, f):
+        if i == 6:
+            f.screen = 1
+
+    run(fake, monkeypatch, steps=30, quiet=lambda: False, between=flip)
+    assert fake.hushed >= 1, "talked over the next question instead of stopping"
+
+
+def test_he_only_cuts_himself_off_when_he_has_something_new_to_say(monkeypatch):
+    """A movement on screen might be his own captions, and hushing for those is worse than
+    letting him finish. So the interruption happens where the new answer is already in hand,
+    which makes one invariant hold however the screen behaves: he never stops talking without
+    immediately having something to say.
+    """
+    fake = Fake([ONE, ONE])
+    monkeypatch.setattr(st, "SWEEP", 0.0)
+    run(fake, monkeypatch, steps=30, quiet=lambda: False)
+    assert fake.hushed == len(fake.said), f"{fake.hushed} hushes for {len(fake.said)} answers"
+
+
+def test_he_does_not_try_to_interrupt_his_own_silence(monkeypatch):
     fake = Fake([ONE])
-    run(fake, monkeypatch, steps=20, quiet=lambda: False)
-    assert fake.looks == 0, "looked at the screen while speaking"
-    assert fake.said == []
+    run(fake, monkeypatch)  # quiet() defaults to True: he is not speaking
+    assert fake.said, "said nothing at all"
+    assert fake.hushed == 0, "cut off a sentence he was not saying"
+
+
+def test_he_does_not_sweep_over_his_own_voice(monkeypatch):
+    """A sweep is for a screen that has gone quiet; his own voice is not that."""
+    fake = Fake([ONE])
+    monkeypatch.setattr(st, "SWEEP", 0.0)
+    run(fake, monkeypatch, steps=30, quiet=lambda: False)
+    assert fake.looks == 1, f"swept while talking and read his own captions: {fake.looks} looks"
+
+
+def test_he_looks_again_the_moment_he_stops_talking(monkeypatch):
+    """The backstop for raising the threshold while he speaks.
+
+    While talking, the bar for "the screen moved" goes up to allow for his own captions, so a
+    quiet change can slip under it. Rather than trust that nothing happened, he looks once more
+    as soon as he is quiet - and the dedup means being wrong costs a look and no words.
+    """
+    fake = Fake([ONE, ONE])
+    talking = {"yes": True}
+
+    def between(i, f):
+        if i == 8:
+            talking["yes"] = False
+
+    monkeypatch.setattr(st, "SWEEP", 1e9)  # no sweeps: only the stopped-talking path can look
+    run(fake, monkeypatch, steps=30, quiet=lambda: not talking["yes"], between=between)
+    assert fake.looks >= 2, "never checked what the screen did while he was talking"
+    assert len(fake.said) == 1, f"the extra look made him repeat himself: {fake.said}"
 
 
 def test_he_sweeps_a_still_screen_eventually(monkeypatch):

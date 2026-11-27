@@ -12,10 +12,17 @@ How it avoids burning money and talking over itself:
     being drawn, a list animating in, a scroll in progress - none of those get read half-done.
   * Every look is deduplicated on the question itself, so clicking an option, moving the mouse
     or a timer ticking down re-reads nothing. A repeat answer is never spoken twice.
-  * His own captions are on the same screen he is watching. Answering therefore changes the
-    screen, which would trigger a look at his own words - a loop that costs a call every time
-    he opens his mouth. So the watcher holds still while he is speaking and re-baselines
-    afterwards, treating whatever his talking changed as the new normal.
+  * His own captions are on the same screen he is watching, so his own talking can look like a
+    change. He used to go deliberately blind while speaking because of that, and it turned out
+    to be the slowest thing about the whole mode: an answer plus its reason takes a couple of
+    seconds to say, and a question that arrived during them sat there unanswered until he
+    finished. Now he keeps watching while he talks, with the threshold raised by SPEAKING to
+    allow for his own subtitles, and the dedup above means that guessing wrong about a caption
+    costs one look rather than a wrong answer.
+  * When the next question really does arrive mid-sentence he stops talking - but only once the
+    new answer is in his hand, never at the moment he notices the screen move. A movement might
+    yet turn out to be his own captions, and cutting himself off for those would be worse than
+    letting him finish.
   * Change detection uses eyes.sense() for every reading, never a mix of sense() and
     fingerprint(grab()). The two downscale by different routes and disagree by about 0.014,
     which is larger than MOVED: mixing them invents changes that never happened.
@@ -35,14 +42,25 @@ import eyes
 
 log = logging.getLogger("brain.study")
 
-POLL = float(os.environ.get("BOOGEYMAN_STUDY_POLL", "0.3"))  # seconds between senses
+POLL = float(os.environ.get("BOOGEYMAN_STUDY_POLL", "0.15"))  # seconds between senses
 # Deliberately tiny: a quiz app swapping the question inside an identical layout only moves
 # the fingerprint by about 0.0016, while a blinking caret moves it 0.00003. See eyes.drift()
 # for the measurements this sits between. Set it too high - 0.010 was the first guess - and he
 # silently never notices the next question, which is the one failure that looks like success.
 MOVED = float(os.environ.get("BOOGEYMAN_STUDY_MOVED", "0.0005"))
 SETTLE = int(os.environ.get("BOOGEYMAN_STUDY_SETTLE", "2"))  # still senses before he reads
-COOLDOWN = float(os.environ.get("BOOGEYMAN_STUDY_COOLDOWN", "1.2"))  # floor between looks
+COOLDOWN = float(os.environ.get("BOOGEYMAN_STUDY_COOLDOWN", "0.6"))  # floor between looks
+# While he is talking, his own captions move the very screen he is watching, so the bar for
+# "that was the page, not me" goes up by this much. It deliberately does not go up far. A
+# question swapped inside the same layout drifts about 0.0016, so at 2x the default MOVED the
+# bar sits at 0.0010 and a new question still clears it mid-sentence - which is the whole point,
+# because he is supposed to stop talking when it appears. How much his own captions drift has
+# not been measured (it depends on where the window is, and on whether it is even on the screen
+# being watched), so this is the one number here that is a judgement rather than a measurement.
+# Being too eager costs a look and no words, because the dedup catches it; being too deaf costs
+# the thing the boss actually asked for. So it leans eager, and _watch() looks once more the
+# moment he stops talking as the backstop for getting it wrong.
+SPEAKING = float(os.environ.get("BOOGEYMAN_STUDY_SPEAKING", "2.0"))
 # The safety net. Drift notices a changed question because the new words carry a different
 # amount of ink, but two questions can happen to carry the same: measured on rendered pages,
 # a line of text replaced by one of equal length drifts 0.00018 and a single changed option
@@ -63,6 +81,11 @@ SYSTEM = (
     "Rules:\n"
     "- If nothing on the screen is asking a question, reply with exactly: QUESTION: NONE\n"
     "- Multiple choice: ANSWER is the option letter, then the option's own words.\n"
+    "- ANSWER is the answer and nothing else. Do not restate the question in it, do not open "
+    "with 'the answer is', and do not say 'the correct option'. He can see the question - he "
+    "is looking straight at it. Say the thing he cannot see.\n"
+    "- The QUESTION line is for you, not for him: it is how you are checked against the last "
+    "screen. It is never read out, so keep it short and never answer inside it.\n"
     "- Never greet, never describe the screen, never mention looking, never offer help.\n"
     "- Unsure: still commit to your best answer, and start WHY with 'Not certain:'.\n"
     "- WHY jogs the memory, it does not teach. \"It makes most of the cell's ATP\" - that "
@@ -77,6 +100,17 @@ DEEPER = (
 
 FIELD = re.compile(r"^[^A-Za-z]*(QUESTION|ANSWER|WHY)\s*:\s*(.*)$", re.I | re.M)
 NONE = re.compile(r"^(none|n/?a|nothing|no question)\b", re.I)
+# Models like a run-up, and the prompt alone doesn't reliably stop it. "The answer is B" and
+# "The correct option would be B" are three wasted words each, in front of somebody trying to
+# get through a paper who is already looking at the question. The "is" or the colon is required
+# rather than optional so that an answer which simply begins with one of these words - "Choice
+# theory", "Option pricing" - survives intact.
+LEAD = re.compile(
+    r"^(?:(?:the|a)\s+)?(?:correct|right|best)?\s*"
+    r"(?:answer|option|choice|response)\s*(?:is|would\s+be)\s*[:,-]?\s*"
+    r"|^(?:answer|ans)\s*[:,-]\s*",
+    re.I,
+)
 
 # Spoken triggers. They live here rather than in commands.py because turning this on can fail
 # (no screen, no vision model) and the reply has to come from start(), which is async.
@@ -120,6 +154,12 @@ def parse(raw: str) -> dict[str, str]:
     return out
 
 
+def bare(answer: str) -> str:
+    """The answer with the run-up taken off the front. See LEAD."""
+    out = LEAD.sub("", answer.strip(), count=1).strip()
+    return out or answer.strip()
+
+
 def key_of(question: str) -> str:
     """A comparable form of a question, so trivial rewording doesn't read as a new one."""
     return re.sub(r"[^a-z0-9 ]", "", question.lower()).strip()
@@ -134,13 +174,17 @@ class Study:
         say: Callable[[str], Awaitable[None]],
         emit: Callable[[str, dict[str, Any]], Awaitable[None]],
         quiet: Callable[[], bool] | None = None,
+        hush: Callable[[], Awaitable[None]] | None = None,
         screen: int | None = None,
     ):
         self.look = look  # Replier.look
         self.say = say  # VoiceLoop.say, which takes the busy lock and so waits its turn
         self.emit = emit
-        # "Is it a good moment to look?" - false while he is speaking. See the note up top.
+        # "Is he quiet?" - false while he is speaking. Used to raise the change threshold, not
+        # to stop watching: see the note up top about why going blind here was the slow part.
         self.quiet = quiet or (lambda: True)
+        # Stop him mid-sentence, because what he is saying is about the previous question.
+        self.hush = hush
         self.screen = screen
         self.on = False
         self.task: asyncio.Task[None] | None = None
@@ -189,26 +233,35 @@ class Study:
         moving = True  # start as if something just changed, so the first screen gets read
         last_look = 0.0
         fails = 0
+        was_talking = False
         try:
             while self.on:
                 await asyncio.sleep(POLL)
-                if not self.quiet():
-                    # He's talking, and his own captions are on this screen. Drop the baseline so
-                    # whatever his talking changed counts as the new normal, not as a new question.
-                    last, still, moving = None, 0, False
-                    continue
                 try:
                     now = await eyes.sense(self.screen)
                 except eyes.Blind as e:
                     log.warning("lost the screen: %s", e)
                     await asyncio.sleep(BACKOFF)
                     continue
+                talking = not self.quiet()
+                stopped, was_talking = was_talking and not talking, talking
+                if stopped:
+                    # He has just stopped, so his captions have come off the screen with him.
+                    # Re-arm and drop the cooldown: the raised bar below may have let a real
+                    # change through while he was speaking, and assuming it didn't is how a
+                    # question ends up sitting there unanswered. If nothing did change, the
+                    # dedup makes this cost one look and no words.
+                    moving, still, last_look = True, 0, 0.0
+                    last = now
+                    continue
                 if last is None:
                     last = now
                     continue
                 d = eyes.drift(last, now)
                 last = now
-                if d > MOVED:
+                # His own captions are on the screen he is watching, so while he talks the bar
+                # for "that was the page" goes up. Not far: a new question still clears it.
+                if d > MOVED * (SPEAKING if talking else 1.0):
                     moving, still = True, 0
                     continue
                 if moving:
@@ -218,7 +271,9 @@ class Study:
                     if still < SETTLE:
                         continue
                     moving, still = False, 0
-                elif time.monotonic() - last_look < SWEEP:
+                elif talking or time.monotonic() - last_look < SWEEP:
+                    # A sweep is for a screen that has gone quiet. His own voice is not that,
+                    # and sweeping through it would read his captions back to himself.
                     continue
                 if time.monotonic() - last_look < COOLDOWN:
                     continue
@@ -251,7 +306,7 @@ class Study:
         key = key_of(question)
         if key and key == self.last_key:
             return  # same question, re-rendered; he already said this
-        answer = got.get("ANSWER", "").strip()
+        answer = bare(got.get("ANSWER", "").strip())
         if not answer:
             log.info("read a question but no answer: %r", raw[:160])
             return
@@ -261,8 +316,15 @@ class Study:
         self.last_question, self.last_answer, self.last_why = question, answer, why
         log.info("study: %r -> %r", question[:70], answer[:70])
         await self.emit("study.answer", {"question": question, "answer": answer, "why": why})
+        # The question has moved on, so whatever he is still saying about the last one is now
+        # just noise over the top of the thing the boss is reading. Cut it off - but here, where
+        # the new answer is already in hand, rather than the moment the screen moved, which
+        # might only have been his own subtitles.
+        if self.hush is not None and not self.quiet():
+            await self.hush()
         # Answer first, then the short reason. That order is the point of the mode: he hears
-        # what it is before he hears why, so a glance is enough and the why is a bonus.
+        # what it is before he hears why, so a glance is enough and the why is a bonus. The
+        # question itself is never spoken; he is looking straight at it.
         await self.say(f"{answer}. {why}" if why else answer)
 
     # ── "further more" ──

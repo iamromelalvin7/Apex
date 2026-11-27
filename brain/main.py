@@ -93,6 +93,7 @@ study = Study(
     lambda t: voice.say(t),
     hub.emit,
     quiet=lambda: not voice.speaking,
+    hush=lambda: voice.hush(),
 )
 ORPHEUS_NOTE = (
     "Orpheus can't be used with this key, so the Edge voice is being used instead. That is no "

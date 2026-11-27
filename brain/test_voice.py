@@ -12,7 +12,9 @@ import asyncio
 
 import httpx
 import numpy as np
+import pytest
 
+import wake
 from audio import FRAME, Segmenter
 from elevenlabs import ElevenLabs
 from reply import fallback
@@ -81,7 +83,19 @@ class FakeSpeaker:
         self.samples += len(pcm)
 
 
-def test_voice_loop_hello_turn():
+@pytest.fixture
+def no_wake(monkeypatch):
+    """Turn the wake word off for a test.
+
+    The tests that use this are about the mechanics of a turn - hearing, replying, speaking,
+    being interrupted and resuming. The wake word answers a separate question, which is whether
+    a turn should happen at all, and it is on by default. Mixing the two would mean every one of
+    these had to say "kay" first to test something the wake word has nothing to do with.
+    """
+    monkeypatch.setattr(wake, "ON", False)
+
+
+def test_voice_loop_hello_turn(no_wake):
     events = []
 
     async def emit(t, p):
@@ -459,7 +473,7 @@ def test_groq_all_limited_says_how_long():
     assert "2 minutes" in out
 
 
-def test_barge_in_pause_and_continue():
+def test_barge_in_pause_and_continue(no_wake):
     from voice import rest_of
 
     events = []
@@ -685,3 +699,117 @@ def test_the_learner_starts_sensitive_not_deaf():
 
 def test_the_ceiling_leaves_room_for_a_raised_voice():
     assert vc.BARGE_CEILING < RAISED
+
+
+# ── the wake word, inside the loop ──
+def a_loop(reply=None, tts=None, speaker=None):
+    async def emit(t, p):
+        pass
+
+    return VoiceLoop(emit, None, speaker, None, tts, reply)
+
+
+def test_the_three_things_he_can_do_with_what_he_heard(monkeypatch):
+    """Answer it, do it quietly, or drop it without spending anything."""
+    monkeypatch.setattr(wake, "ON", True)
+    monkeypatch.setattr(wake, "FOLLOWUP", 0.0)
+    loop = a_loop()
+    assert loop.addressed("kay how far") == ("how far", True)
+    assert loop.addressed("open spotify") == ("open spotify", False)
+    assert loop.addressed("how far boss") == (None, False)
+
+
+def test_dropped_speech_never_reaches_the_brain(monkeypatch):
+    """The whole point: a television in the room must not cost a model call."""
+    monkeypatch.setattr(wake, "ON", True)
+    monkeypatch.setattr(wake, "FOLLOWUP", 0.0)
+    calls = []
+
+    async def reply(text):
+        calls.append(text)
+        return "..."
+
+    loop = a_loop(reply=reply)
+    text, speak = loop.addressed("so then she told him it was over")
+    assert text is None and speak is False
+    assert calls == []
+
+
+def test_an_order_is_carried_out_without_a_word_about_it(monkeypatch):
+    monkeypatch.setattr(wake, "ON", True)
+    thought, spoken = [], []
+
+    async def reply(text):
+        thought.append(text)
+        return "Opened it, boss."
+
+    async def tts(text):
+        spoken.append(text)
+        yield b"\x00\x00"
+
+    loop = a_loop(reply=reply, tts=tts, speaker=FakeSpeaker())
+    out = asyncio.run(loop.respond("open spotify", locked=True, speak=False))
+    assert thought == ["open spotify"], "the order never reached the brain"
+    assert out == "Opened it, boss."
+    assert spoken == [], "said it out loud when he was only told to do it"
+
+
+def test_the_same_turn_spoken_when_he_was_woken():
+    """The counterpart to the test above: only the speaking differs."""
+    spoken = []
+
+    async def reply(text):
+        return "Opened it, boss."
+
+    async def tts(text):
+        spoken.append(text)
+        yield b"\x00\x00"
+
+    loop = a_loop(reply=reply, tts=tts, speaker=FakeSpeaker())
+    asyncio.run(loop.respond("open spotify", locked=True, speak=True))
+    assert spoken == ["Opened it, boss."]
+
+
+def test_without_a_follow_up_window_every_sentence_needs_the_word(monkeypatch):
+    monkeypatch.setattr(wake, "ON", True)
+    monkeypatch.setattr(wake, "FOLLOWUP", 0.0)
+    loop = a_loop()
+    assert loop.addressed("kay what is the capital of France")[1] is True
+    assert loop.addressed("and what about Germany") == (None, False)
+
+
+def test_a_follow_up_window_lets_a_conversation_run(monkeypatch):
+    monkeypatch.setattr(wake, "ON", True)
+    monkeypatch.setattr(wake, "FOLLOWUP", 30.0)
+    loop = a_loop()
+    assert loop.addressed("kay what is the capital of France")[1] is True
+    assert loop.addressed("and what about Germany") == ("and what about Germany", True)
+
+
+def test_wake_off_means_he_answers_everything_as_before(monkeypatch):
+    monkeypatch.setattr(wake, "ON", False)
+    loop = a_loop()
+    assert loop.addressed("how far boss") == ("how far boss", True)
+
+
+def test_hush_leaves_nothing_to_continue():
+    """A barge-in is yours to resume; study mode moving on is not.
+
+    "Continue" after study mode cut him off would resurrect the answer to a question that has
+    already left the screen.
+    """
+    loop = a_loop()
+    loop.speaking = True
+    loop.unsaid = "the rest of the last answer"
+    asyncio.run(loop.hush())
+    assert loop.interrupt.is_set(), "did not actually stop him"
+    assert loop.keep_unsaid is False
+    assert loop.unsaid is None
+
+
+def test_hush_on_a_silent_boogeyman_does_nothing():
+    loop = a_loop()
+    loop.unsaid = "something you cut off yourself"
+    asyncio.run(loop.hush())
+    assert not loop.interrupt.is_set()
+    assert loop.unsaid == "something you cut off yourself", "threw away your own unfinished reply"

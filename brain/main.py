@@ -27,6 +27,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import config
 import eyes
 import hands
+import wake
 from commands import Commands
 from memory import Memory
 from reply import Replier
@@ -583,6 +584,8 @@ def setup_voice() -> dict[str, Any]:
         "brain": replier.label, "claude": replier.online, "elevenlabs": False,
         "tts": None, "stt": None, "mic": False, "speaker": False, "notes": [],
         "eyes": eyes.HAVE_EYES and replier.can_see,
+        # The word that gets him to answer out loud, or None when he answers anything he hears.
+        "wake": wake.WORDS[0] if (wake.ON and wake.WORDS) else None,
     }
     if not settings.voice_enabled:
         caps["notes"].append("voice disabled (BOOGEYMAN_VOICE=0)")
@@ -775,11 +778,19 @@ async def handle(message: dict[str, Any]) -> dict[str, Any]:
         first = not state["greeted"]
         state["greeted"] = True
         if first:
-            greeting = "Welcome back, boss. I'm listening."
+            # With the wake word in force, saying this out loud would be the first thing he was
+            # asked not to do. It goes on screen instead, where it still answers the only
+            # question a greeting is really for: is he running, and did the microphone work.
+            greeting = (
+                f'Welcome back, boss. Say "{wake.WORDS[0]}" when you need me.'
+                if wake.ON and wake.WORDS
+                else "Welcome back, boss. I'm listening."
+            )
             await hub.emit("voice.reply", {"text": greeting})
-            spawn(voice.say(greeting))
+            if not wake.ON:
+                spawn(voice.say(greeting))
         return make_message(
-            msg_id, "voice.ack", {"spoken": first, "capabilities": state["capabilities"], "memory": memory.snapshot()}
+            msg_id, "voice.ack", {"spoken": first and not wake.ON, "capabilities": state["capabilities"], "memory": memory.snapshot()}
         )
 
     if msg_type == "voice.mute":

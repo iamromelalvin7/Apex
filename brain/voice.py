@@ -25,12 +25,14 @@ import asyncio
 import logging
 import os
 import re
+import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 import numpy as np
 
+import wake
 from audio import MIC_RATE, Segmenter, rms, spectrum, to_wav
 
 log = logging.getLogger("brain.voice")
@@ -115,6 +117,13 @@ class VoiceLoop:
         self.coupling = BARGE_COUPLING0  # learned: how loud his own voice comes back
         self.barge_n = 0
         self.unsaid: str | None = None  # the rest of a reply you cut off
+        # False while a cut-off is somebody else's doing rather than yours - study mode moving
+        # on to the next question, say. "Continue" should not resurrect an answer to a question
+        # that has already left the screen.
+        self.keep_unsaid = True
+        # When the wake word is in force: the moment his licence to answer without being woken
+        # again runs out. See wake.FOLLOWUP, which is 0 (strict) unless you ask for otherwise.
+        self.awake_until = 0.0
         self.tasks: set[asyncio.Task] = set()
 
     @property
@@ -203,8 +212,11 @@ class VoiceLoop:
                     await self.emit("voice.reply", {"text": rest})
                     await self.say(rest, locked=True)
                     return
+                text, speak = self.addressed(text)
+                if text is None:
+                    return  # not for him: before self.unsaid, so overheard talk can't wipe it
                 self.unsaid = None
-                await self.respond(text, locked=True)
+                await self.respond(text, locked=True, speak=speak)
             except Exception as e:  # keep listening whatever happens
                 log.exception("voice turn failed")
                 await self.state("error", detail=str(e)[:160])
@@ -216,20 +228,44 @@ class VoiceLoop:
                         self.mic.drain()  # drop anything heard while we were busy (incl. our own voice)
                     await self.state("muted" if self.muted else "listening")
 
-    async def respond(self, text: str, locked: bool = False) -> str:
-        """Think of a reply to `text`, then say it."""
+    def addressed(self, text: str) -> tuple[str | None, bool]:
+        """Work out what to do with something he heard.
+
+        Returns (what to act on, whether to answer out loud). `None` means it was not for him:
+        no reply, no action, and no model call either, so a television in the room is free.
+        """
+        if not wake.ON:
+            return text, True
+        woken, rest = wake.gate(text)
+        if woken:
+            self.awake_until = time.monotonic() + wake.FOLLOWUP
+            return rest, True
+        if self.awake_until and time.monotonic() < self.awake_until:
+            self.awake_until = time.monotonic() + wake.FOLLOWUP  # the conversation continues
+            return text, True
+        if not wake.acts(rest):
+            log.info("not for me: %r", text[:90])
+            return None, False
+        # An order, but he wasn't asked to discuss it. Do it and keep quiet.
+        log.info("doing it without saying so: %r", rest[:90])
+        return rest, False
+
+    async def respond(self, text: str, locked: bool = False, speak: bool = True) -> str:
+        """Think of a reply to `text`, then say it - unless he was told to keep it to himself."""
         if not locked:
             async with self.busy:
-                return await self.respond(text, locked=True)
+                return await self.respond(text, locked=True, speak=speak)
         await self.state("thinking")
         piece = getattr(self.tts_obj, "piece", None) if self.tts_obj else None
-        if self.reply_stream and piece and self.speaker:
+        if speak and self.reply_stream and piece and self.speaker:
             out = await self.respond_live(text, piece)
         else:
+            # The silent path takes the whole reply at once: there is nothing to race against
+            # when nobody is going to hear it.
             out = await self.reply(text)
-            log.info("reply: %r", out[:160])
+            log.info("reply%s: %r", "" if speak else " (unspoken)", out[:160])
             await self.emit("voice.reply", {"text": out})
-            if out.strip():
+            if speak and out.strip():
                 await self.say(out, locked=True)
         if self.after_turn:
             await self.after_turn()
@@ -264,10 +300,23 @@ class VoiceLoop:
         if out and not shown:  # cut off before the brain finished
             log.info("reply (cut short): %r", out[:160])
             await self.emit("voice.reply", {"text": out})
-        if self.interrupt.is_set():
+        if self.interrupt.is_set() and self.keep_unsaid:
             self.unsaid = rest_of(out, played / self.tts_rate)
             log.info("interrupted after %.1fs; %d chars unsaid", played / self.tts_rate, len(self.unsaid or ""))
         return out
+
+    async def hush(self) -> None:
+        """Cut him off mid-sentence, without leaving anything behind to "continue".
+
+        This is for the app interrupting him rather than the boss doing it: study mode moving
+        on because the next question is already on screen. The difference from a barge-in is
+        what happens afterwards - there is nothing to resume, because what he was saying is no
+        longer about anything that is in front of the boss.
+        """
+        if self.speaking:
+            self.keep_unsaid = False
+            self.interrupt.set()
+            self.unsaid = None
 
     async def say(self, text: str, locked: bool = False) -> None:
         if not locked:
@@ -276,7 +325,7 @@ class VoiceLoop:
         if not (self.tts and self.speaker):
             return
         played = await self._speak(self.tts(text))
-        if self.interrupt.is_set():
+        if self.interrupt.is_set() and self.keep_unsaid:
             self.unsaid = rest_of(text, played / self.tts_rate)
             log.info("interrupted after %.1fs; %d chars unsaid", played / self.tts_rate, len(self.unsaid or ""))
 
@@ -287,6 +336,7 @@ class VoiceLoop:
         """
         await self.state("speaking")
         self.interrupt.clear()
+        self.keep_unsaid = True  # until something says otherwise, a cut-off is yours to resume
         self.play_levels.clear()
         self.recent.clear()
         self.barge_n = 0

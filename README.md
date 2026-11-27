@@ -2,7 +2,9 @@
 
 A personal, voice-first desktop AI assistant, in the spirit of Jarvis. You talk, he answers out loud, with a bit of Ghanaian Pidgin. He remembers you, researches the web live on screen, reads your screen, opens your apps and types for you, studies with you, and runs his own UI by voice: work mode, devil mode, backgrounds, shutdown.
 
-> "Welcome back, boss. I'm listening."
+He sits quiet in the background and only answers out loud when a sentence starts with **"kay"** — but an order like "open Spotify" is still carried out, silently, because being told to do something isn't a reason to talk about it. Everything else in the room is ignored, for free. See [Speaking only when spoken to](#speaking-only-when-spoken-to).
+
+> "Welcome back, boss. Say 'kay' when you need me."
 
 **Platform:** developed on Ubuntu 22.04 / 24.04 (other Linux with WebKitGTK 4.1 should work). Windows runs too — the Rust side looks for `.venv/Scripts/python.exe`, and the brain has Windows paths for launching apps, reading keys and grabbing the screen — but the `Makefile` is POSIX-only, so setup there is by hand ([see below](#on-windows)). macOS is untested.
 
@@ -18,6 +20,7 @@ A personal, voice-first desktop AI assistant, in the spirit of Jarvis. You talk,
 - [3. Get your API keys](#3-get-your-api-keys)
 - [4. Run it](#4-run-it)
 - [What you can say](#what-you-can-say)
+- [Speaking only when spoken to](#speaking-only-when-spoken-to)
 - [How he sounds](#how-he-sounds)
 - [Eyes and study mode](#eyes-and-study-mode)
 - [Make him yours](#make-him-yours)
@@ -173,7 +176,7 @@ He also keeps HTTP connections warm between turns (`BOOGEYMAN_KEEPALIVE`), becau
 make dev
 ```
 
-Vite starts, Rust builds, and the window opens. Rust then starts the Python brain, and after the boot screen he greets you out loud. Say "hello".
+Vite starts, Rust builds, and the window opens. Rust then starts the Python brain, and after the boot screen he greets you — on screen, not out loud, because the wake word is on. Say **"kay, how far"** to hear him.
 
 The status under the core shows what he's doing: **LISTENING**, **HEARING YOU**, **THINKING** or **SPEAKING**. If it says **VOICE OFFLINE**, the reason is shown next to it (usually a missing key or no microphone).
 
@@ -191,6 +194,8 @@ The status under the core shows what he's doing: **LISTENING**, **HEARING YOU**,
 ## What you can say
 
 Say **"What can you do?"** at any time to see the core set on screen.
+
+Start a sentence with **"kay"** for anything you want an answer to; the orders below work without it and he carries them out without comment. [Speaking only when spoken to](#speaking-only-when-spoken-to) explains why, and how to turn it off.
 
 **Talk**
 - Anything. He answers in voice.
@@ -232,6 +237,38 @@ The phrases above are instant commands and work even without a brain key. The AI
 | Hands | `open_app`, `close_app`, `list_files`, `create_file`, `delete_file`, `focused_window`, `type_text` |
 | Eyes | `look_at_screen`, `study_mode` |
 | Web | `research` |
+| Memory | `remember`, `forget` |
+
+---
+
+## Speaking only when spoken to
+
+A microphone in a room hears the television, a phone call, somebody else's conversation and half of what you mutter to yourself. Answering all of it is worse than useless. So there are **three things he can do with something he heard**, and they are deliberately different:
+
+| What he heard | What happens | What it costs |
+|---|---|---|
+| "**kay**, how far" | He answers out loud | a model call |
+| "Open Spotify" | Spotify opens. He says nothing about it | a model call |
+| anything else | Ignored | **nothing** — no model call at all |
+
+The middle row is the one that's easy to miss. "Be quiet" and "do nothing" are different requests: an order still gets carried out, it just doesn't get narrated back to you. And the third row costs nothing, so overhearing a film doesn't spend your quota.
+
+```bash
+BOOGEYMAN_WAKE=kay,okay,ok,k    # "kay" is what you say; the rest are what Whisper turns it into
+BOOGEYMAN_WAKE_WORD=1           # 0 goes back to answering everything
+BOOGEYMAN_WAKE_FOLLOWUP=0       # seconds of conversation allowed without saying it again
+```
+
+Four things worth knowing:
+
+- **Say "kay", but expect "okay".** Whisper hears a clipped "kay" as "Okay" or "OK" about as often as it gets it right, so all four spellings count. If your room says "okay" a lot, cut the list down to just `kay`.
+- **A bare wake word does nothing.** "Okay." on its own is one of the most common noises a person makes, and requiring at least one word after it removes nearly every false wake for free. The cost is only that you can't wake him without also telling him something, which would have done nothing anyway.
+- **What counts as an order is anchored to the start of the sentence**, and that anchor is the whole safety argument. "Open the terminal" is an instruction. "I was going to open up to her about it" starts with "I" and is ignored, even though it contains "open". A few phrases aimed unmistakably at him — "study mode", "shut down" — are allowed anywhere, but only in a sentence of six words or fewer. Without that length guard, "the background music was too loud for me to hear" changed the wallpaper; a test caught it, which is the only way these ever turn up.
+- **Every sentence needs the word by default** (`FOLLOWUP=0`). That's the quietest setting and the one that never surprises you, but it does mean a real back-and-forth needs "kay" each time. Set it to `30` and a follow-up question within half a minute of an answer doesn't need it.
+
+Two things ignore the wake word on purpose: **"pause" / "stop" / "wait"**, because telling him to be quiet shouldn't need a greeting first, and **study mode**, because you turned it on and its whole job is to answer.
+
+With the wake word on, the startup greeting goes on screen rather than out loud — saying it would be the first thing you asked him not to do.
 
 ---
 
@@ -327,6 +364,10 @@ Start with the **terminal running `make dev`**. Every turn logs `heard:`, `comma
 | Problem | Fix |
 |---------|-----|
 | VOICE OFFLINE | Check a mic is connected. To pick a specific one, run `brain/.venv/bin/python -m sounddevice` and set `BOOGEYMAN_MIC` to its name or index. For the ears you need `GROQ_API_KEY` or `ELEVENLABS_API_KEY`; the voice itself needs no key. |
+| **He never says anything** | By design: start the sentence with "kay". If that isn't being heard, check the log for `not for me:` lines — they print what he thought you said, which is usually the problem. `BOOGEYMAN_WAKE_WORD=0` turns the gate off. |
+| He answers things that weren't for him | Whisper is rendering something in the room as "okay". Narrow the list: `BOOGEYMAN_WAKE=kay`. |
+| He opens an app nobody asked him to | An order was overheard. Orders are anchored to the start of a sentence, so this takes a sentence that genuinely begins with one — check the log for `doing it without saying so:`. `BOOGEYMAN_WAKE_FOLLOWUP=0` (the default) keeps the window shut. |
+| Saying "kay" every time is tiring | `BOOGEYMAN_WAKE_FOLLOWUP=30` lets a follow-up through for half a minute after an answer. |
 | He only says canned lines | No brain key. Set `GROQ_API_KEY` (or another provider) in `.env` and restart. |
 | "I hit the free limit…" | Every free Groq model is rate-limited. Wait the time he says, or lower `BOOGEYMAN_HISTORY` so each reply uses fewer tokens. |
 | He talks too slowly | Raise `EDGE_RATE`, but read [How he sounds](#how-he-sounds) first — moving `EDGE_VOICE` to a naturally quicker reader is worth more than cranking a slow one. |
@@ -373,12 +414,13 @@ app/
   src-tauri/src/      Rust: lib.rs (commands), sidecar.rs (starts Python), brain.rs (WebSocket)
   public/bg/          background videos
 brain/
-  main.py             FastAPI app, the 16 tools the AI can call, UI actions
+  main.py             FastAPI app, 16 of the 18 tools the AI can call, UI actions
   voice.py            mic → speech-to-text → think → speech (with barge-in)
   reply.py            the AI: providers, tool loop, Groq fallbacks, vision
   elevenlabs.py       the paid voice and ears
   freevoice.py        the free stack: Edge TTS, Orpheus TTS, Groq Whisper
   commands.py         instant voice commands (no AI needed)
+  wake.py             the wake word: answer it, do it quietly, or ignore it
   hands.py            apps, workspace files, typing — with the limits enforced here
   eyes.py             screen capture: the cheap fingerprint and the expensive look
   study.py            the screen watcher behind study mode
@@ -398,7 +440,7 @@ A note on `hands.py` and `eyes.py`: he hears you through a microphone and decide
 ## Development
 
 ```bash
-make test     # Python tests (163), Rust clippy, TypeScript build
+make test     # Python tests (226), Rust clippy, TypeScript build
 make build    # release build (.deb + AppImage); bundling the Python brain is still to come
 make clean    # remove build output and the venv
 ```

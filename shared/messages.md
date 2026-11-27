@@ -37,9 +37,13 @@ Requests (React → brain), each answered with `voice.ack`:
 
 | type          | payload               | does                                             |
 |---------------|-----------------------|--------------------------------------------------|
-| `voice.greet` | `{}`                  | Speaks the greeting once; returns `capabilities` |
+| `voice.greet` | `{}`                  | Greets once; returns `capabilities`. `spoken` is false when the wake word is on, because the greeting then goes on screen only |
 | `voice.mute`  | `{ "muted": bool }`   | Mutes / unmutes the mic                          |
 | `voice.status`| `{}`                  | Returns `muted` and `capabilities`               |
+
+`capabilities.wake` is the word that makes him answer out loud (`"kay"` by default), or `null`
+when he answers anything he hears. Worth showing in the HUD: with it set, saying nothing else
+gets a spoken reply, so a UI that doesn't mention it looks broken.
 
 Events (brain → React, empty `id`, arrive as the `brain-message` Tauri event):
 

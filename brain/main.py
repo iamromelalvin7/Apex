@@ -592,7 +592,17 @@ def setup_voice() -> dict[str, Any]:
         caps["notes"].append("voice disabled (BOOGEYMAN_VOICE=0)")
         return caps
 
-    from freevoice import TTS_RATE, EdgeTTS, FallbackSTT, FallbackTTS, GroqSTT, GroqTTS
+    from freevoice import (
+        TTS_RATE,
+        EdgeTTS,
+        FallbackSTT,
+        FallbackTTS,
+        GroqSTT,
+        GroqTTS,
+        PiperTTS,
+        piper_model,
+        voices_dir,
+    )
 
     want_tts, want_stt = settings.tts_provider, settings.stt_provider
     el = None
@@ -617,12 +627,22 @@ def setup_voice() -> dict[str, Any]:
     # parameter is silently ignored, so that cannot be tuned out. See GroqTTS for the numbers.
     # It stays available for anyone who prefers the voice: BOOGEYMAN_TTS=groq.
     edge = EdgeTTS()
-    free: Any = GroqTTS(settings.groq_key) if (settings.groq_key and want_tts == "groq") else edge
+    # Piper runs on this machine, which makes it both the quickest voice and the only one that
+    # cannot stall: 140 ms to first audio against Edge's 1439 ms, and no network to time out.
+    # Downloading a voice is itself the opt-in, so a voice on disk is enough to prefer it.
+    local: Any = None
+    if want_tts in ("auto", "piper"):
+        model = piper_model()
+        if model is not None:
+            local = PiperTTS(model)
+        elif want_tts == "piper":
+            caps["notes"].append(f"no Piper voice in {voices_dir()}: using the online voice")
+    free: Any = GroqTTS(settings.groq_key) if (settings.groq_key and want_tts == "groq") else (local or edge)
     if want_tts == "elevenlabs" and el:
         tts: Any = el
-    elif want_tts in ("edge", "groq") or el is None:
+    elif want_tts in ("edge", "groq", "piper") or el is None:
         tts = edge if want_tts == "edge" else free
-        if want_tts == "auto":
+        if want_tts == "auto" and local is None:
             caps["notes"].append("no ELEVENLABS_API_KEY: using the free voice")
     else:
         tts = FallbackTTS(el, free, on_switch=note)
@@ -663,6 +683,7 @@ def setup_voice() -> dict[str, Any]:
 
         voice.mic = Mic(settings.mic_device)
         caps["mic"] = True
+        log.info("mic: %s", voice.mic.name)
     except Exception as e:
         caps["notes"].append(f"no microphone: {e}")
     if not replier.online:
@@ -700,9 +721,15 @@ async def settle_voice() -> None:
             checked[id(v)] = await v.available()
         return checked[id(v)]
 
+    def why_not(v: Any) -> str:
+        """Edge is the standby for both of the other free voices, for quite different reasons."""
+        if getattr(v, "label", "").startswith("piper"):
+            return "the Piper voice wouldn't load, so the online Edge voice is being used instead."
+        return ORPHEUS_NOTE
+
     if hasattr(tts, "backup"):  # FallbackTTS: both ends have to be sound
         if not await works(tts.backup):
-            caps["notes"].append(ORPHEUS_NOTE)
+            caps["notes"].append(why_not(tts.backup))
             tts.backup = edge
         if not await works(tts.primary):
             # Dead primary: promote the backup now and skip the wasted first attempt.
@@ -710,7 +737,7 @@ async def settle_voice() -> None:
             state["tts"] = tts = tts.backup
             voice.tts, voice.tts_obj = tts.speak, tts
     elif not await works(tts):
-        caps["notes"].append(ORPHEUS_NOTE)
+        caps["notes"].append(why_not(tts))
         state["tts"] = tts = edge
         voice.tts, voice.tts_obj = edge.speak, edge
 
@@ -736,6 +763,11 @@ async def lifespan(_: FastAPI):
     if not state["capabilities"].get("eyes"):
         why = "mss/pillow aren't installed" if not eyes.HAVE_EYES else "this brain can't see images"
         log.warning("no eyes: %s, so study mode and look_at_screen are off", why)
+    # The first synthesis of a process costs about 1.4 s more than the steady state. Pay it
+    # here, in the background, rather than in front of the first thing the boss says. Spawned
+    # rather than awaited: booting is not worth delaying for it.
+    if state.get("tts") is not None and hasattr(state["tts"], "warm"):
+        spawn(state["tts"].warm())
     spawn(voice.run())
     yield
     await study.stop()

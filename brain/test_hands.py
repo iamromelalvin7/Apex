@@ -219,3 +219,97 @@ def test_arming_one_phrase_does_not_confirm_another(monkeypatch):
     hands.type_text("safe phrase")
     out = hands.type_text("totally different phrase", confirmed=True)
     assert "Not typed yet" in out
+
+
+# ── finding what's installed ──
+
+INSTALLED = [
+    "spotify", "brave", "word", "excel", "telegram", "uninstall telegram",
+    "vlc media player", "vlc media player skinned",
+    "vlc media player - reset preferences and cache files",
+    "zoom workplace", "uninstall zoom workplace", "obs studio", "adobe acrobat",
+    "visual studio code", "notepad++", "readme",
+]
+
+
+def test_the_app_wins_over_its_own_uninstaller():
+    assert hands.best_match("telegram", INSTALLED) == "telegram"
+    assert hands.best_match("zoom", INSTALLED) == "zoom workplace"
+
+
+def test_an_uninstaller_is_unreachable_even_when_it_is_the_only_match():
+    # The dangerous case: the app's shortcut is gone and only the uninstaller carries the
+    # name. Ranking it last is not enough - last of one still wins.
+    assert hands.best_match("telegram", ["uninstall telegram"]) is None
+    assert hands.best_match("photoshop", ["uninstall photoshop", "repair photoshop"]) is None
+
+
+def test_you_can_still_ask_for_an_uninstaller_in_so_many_words():
+    assert hands.best_match("uninstall telegram", INSTALLED) == "uninstall telegram"
+
+
+def test_the_plain_app_beats_its_odd_variants():
+    assert hands.best_match("vlc", INSTALLED) == "vlc media player"
+
+
+def test_an_exact_name_beats_a_longer_one_that_starts_the_same():
+    assert hands.best_match("word", INSTALLED) == "word"
+    assert hands.best_match("vlc media player", INSTALLED) == "vlc media player"
+
+
+def test_a_word_inside_the_name_is_found():
+    assert hands.best_match("code", INSTALLED) == "visual studio code"
+    assert hands.best_match("acrobat", INSTALLED) == "adobe acrobat"
+
+
+def test_half_a_word_is_not_a_match():
+    # "spot" must not reach Spotify: a mis-heard fragment should fail, not guess.
+    assert hands.best_match("spot", INSTALLED) is None
+    assert hands.best_match("exce", INSTALLED) is None
+
+
+def test_nothing_matches_nothing():
+    assert hands.best_match("a totally made up app", INSTALLED) is None
+    assert hands.best_match("   ", INSTALLED) is None
+    assert hands.best_match("anything", []) is None
+
+
+def test_matching_ignores_case_and_padding():
+    assert hands.best_match("  SpOtIfY  ", INSTALLED) == "spotify"
+
+
+def test_a_shortcut_is_opened_through_the_shell(monkeypatch):
+    # CreateProcess refuses a .lnk outright, so this has to be ShellExecute or nothing opens.
+    if not hands.WINDOWS:
+        pytest.skip("Windows shortcut handling")
+    started, spawned = [], []
+    monkeypatch.setattr(hands, "find_installed", lambda w: [r"C:\Start Menu\Spotify.lnk"])
+    monkeypatch.setattr(hands.shutil, "which", lambda t: None)
+    monkeypatch.setattr(os, "startfile", started.append, raising=False)
+    monkeypatch.setattr(hands.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    hands.open_app("spotify")
+    assert started == [r"C:\Start Menu\Spotify.lnk"]
+    assert spawned == [], "a shortcut must not go through CreateProcess"
+
+
+def test_a_store_app_is_launched_through_explorer(monkeypatch):
+    if not hands.WINDOWS:
+        pytest.skip("Windows store app handling")
+    started, spawned = [], []
+    monkeypatch.setattr(hands, "find_installed", lambda w: ["explorer.exe", r"shell:AppsFolder\Some.App!id"])
+    monkeypatch.setattr(hands.shutil, "which", lambda t: None)
+    monkeypatch.setattr(os, "startfile", started.append, raising=False)
+    monkeypatch.setattr(hands.subprocess, "Popen", lambda *a, **k: spawned.append(a[0]))
+    hands.open_app("some app")
+    assert spawned == [["explorer.exe", r"shell:AppsFolder\Some.App!id"]]
+    assert started == []
+
+
+def test_the_shortcut_scan_is_cached(monkeypatch):
+    calls = []
+    real = hands.start_menu_dirs
+    monkeypatch.setattr(hands, "start_menu_dirs", lambda: (calls.append(1), real())[1])
+    hands._shortcuts = (0.0, {})
+    hands.shortcut_apps()
+    hands.shortcut_apps()
+    assert len(calls) == 1, "a second lookup inside the window should not rescan the disk"

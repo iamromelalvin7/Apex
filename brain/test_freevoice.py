@@ -6,6 +6,7 @@ import os
 os.environ["BOOGEYMAN_VOICE"] = "0"
 
 import pytest  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 import freevoice as fv  # noqa: E402
 
@@ -222,3 +223,257 @@ def test_decode_wav_resamples_to_the_speaker_rate():
 )
 def test_is_permanent(err, permanent):
     assert fv.is_permanent(Exception(err)) is permanent
+
+
+# ── streaming a piece as it arrives ──────────────────────────────────────────
+
+
+class StreamingTTS(FakeTTS):
+    """Hands the same PCM back in instalments instead of one lump."""
+
+    async def piece_live(self, text: str):
+        self.asked.append(text)
+        pcm = b"\x00\x01" * len(text)
+        for i in range(0, len(pcm), 8):
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            yield pcm[i : i + 8]
+
+
+def test_one_shot_dresses_a_whole_file_voice_up_as_a_stream():
+    tts = FakeTTS()
+
+    async def go():
+        return [c async for c in fv.one_shot(tts.piece)("hello")]
+
+    assert asyncio.run(go()) == [b"\x00\x01" * 5]
+
+
+def test_an_empty_piece_yields_nothing_at_all():
+    async def nothing(_text):
+        return b""
+
+    async def go():
+        return [c async for c in fv.one_shot(nothing)("hello")]
+
+    assert asyncio.run(go()) == []
+
+
+def test_streaming_says_exactly_what_the_whole_file_path_says():
+    # The point of the whole exercise: sooner, not different. A reply that streams must be
+    # byte-for-byte what he would have said waiting for the complete file.
+    parts = ["I dey fine, chale. ", "How you dey? ", "Everything cool."]
+
+    async def go(live):
+        tts = StreamingTTS()
+        out = b"".join(
+            [c async for c in fv.speak_live(tts.piece, written(parts, gap=0.01), live=live and tts.piece_live)]
+        )
+        return out, tts.asked
+
+    whole, asked_whole = asyncio.run(go(False))
+    streamed, asked_live = asyncio.run(go(True))
+    assert streamed == whole
+    assert asked_live == asked_whole, "the text should be cut into the same pieces either way"
+
+
+def test_streaming_delivers_in_instalments():
+    tts = StreamingTTS()
+
+    async def go():
+        return [c async for c in fv.speak_live(tts.piece, written(["Noted, boss."]), live=tts.piece_live)]
+
+    out = asyncio.run(go())
+    assert len(out) > 1, "a streamed piece should arrive in more than one go"
+    assert b"".join(out) == b"\x00\x01" * len("Noted, boss.")
+
+
+def test_a_synthesis_failure_is_raised_not_swallowed():
+    # _speak turns this into "text-to-speech failed" on screen. Dropping it would leave him
+    # silently mouthing nothing with no clue why.
+    async def broken(_text):
+        raise RuntimeError("edge fell over")
+        yield b""  # pragma: no cover - makes this an async generator
+
+    async def go():
+        f = fv.InFlight(broken, "hello")
+        return [c async for c in f.audio()]
+
+    with pytest.raises(RuntimeError, match="edge fell over"):
+        asyncio.run(go())
+
+
+def test_streaming_is_cancelled_on_barge_in():
+    tts = StreamingTTS(delay=0.02)
+
+    async def go():
+        agen = fv.speak_live(tts.piece, written(["One. ", "Two. ", "Three."]), live=tts.piece_live)
+        async for _ in agen:
+            break  # he gets cut off after the first instalment
+        await agen.aclose()
+        # Cancellation is not instant; give it room rather than racing a fixed sleep.
+        for _ in range(100):
+            left = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+            if not left:
+                return []
+            await asyncio.sleep(0.01)
+        return left
+
+    assert asyncio.run(go()) == [], "barge-in must not leave synthesis running in the background"
+
+
+def test_a_growing_buffer_emits_each_sample_exactly_once():
+    """The decode-and-diff trick: re-decoding the buffer must never repeat or drop audio."""
+    import sys
+    import types
+
+    data = bytes(range(60))
+
+    class Communicate:
+        def __init__(self, text, voice, **kw):
+            pass
+
+        async def stream(self):
+            for i in range(0, len(data), 7):  # ragged chunks, as Edge actually sends them
+                yield {"type": "audio", "data": data[i : i + 7]}
+
+    fake = types.ModuleType("edge_tts")
+    fake.Communicate = Communicate
+    old_mod, old_dec, old_min = sys.modules.get("edge_tts"), fv.decode_mp3, fv.STREAM_MIN
+    sys.modules["edge_tts"] = fake
+    fv.decode_mp3 = bytes  # identity: a truncated decode is a prefix of the whole one
+    fv.STREAM_MIN = 16
+    try:
+
+        async def go():
+            return [c async for c in fv.EdgeTTS()._stream_once("whatever")]
+
+        out = asyncio.run(go())
+    finally:
+        fv.decode_mp3, fv.STREAM_MIN = old_dec, old_min
+        if old_mod is None:
+            del sys.modules["edge_tts"]
+        else:
+            sys.modules["edge_tts"] = old_mod
+    assert b"".join(out) == data, "every byte exactly once, in order"
+    assert len(out) > 1, "it should have emitted before the stream finished"
+
+
+# ── the local voice ──────────────────────────────────────────────────────────
+
+
+def fake_piper(monkeypatch, rate=22050, fail=False):
+    """Stand in for the piper package: no model file, no onnxruntime, no 60 MB download."""
+    import sys
+    import types
+
+    seen = {"scale": None, "text": None, "loads": 0}
+
+    class SynthesisConfig:
+        def __init__(self, length_scale=1.0):
+            self.length_scale = length_scale
+
+    class Voice:
+        config = types.SimpleNamespace(sample_rate=rate)
+
+        def synthesize(self, text, syn_config=None):
+            seen["scale"], seen["text"] = syn_config.length_scale, text
+            yield types.SimpleNamespace(audio_int16_bytes=b"\x01\x00" * (rate // 10))  # 100 ms
+
+    class PiperVoice:
+        @staticmethod
+        def load(_path):
+            seen["loads"] += 1
+            if fail:
+                raise RuntimeError("that model isn't there")
+            return Voice()
+
+    mod = types.ModuleType("piper")
+    mod.PiperVoice, mod.SynthesisConfig = PiperVoice, SynthesisConfig
+    monkeypatch.setitem(sys.modules, "piper", mod)
+    return seen
+
+
+def test_the_voices_folder_can_be_moved(monkeypatch, tmp_path):
+    monkeypatch.setenv("BOOGEYMAN_VOICES", str(tmp_path / "elsewhere"))
+    assert fv.voices_dir() == tmp_path / "elsewhere"
+
+
+def test_half_a_download_is_not_a_voice(monkeypatch, tmp_path):
+    # The real failure: an interrupted download leaves the .onnx with no .json beside it, and
+    # loading dies on the missing config rather than reporting a missing voice.
+    monkeypatch.setenv("BOOGEYMAN_VOICES", str(tmp_path))
+    (tmp_path / "en_GB-alan-medium.onnx").write_bytes(b"not really a model")
+    assert fv.piper_model("en_GB-alan-medium") is None
+    (tmp_path / "en_GB-alan-medium.onnx.json").write_text("{}")
+    assert fv.piper_model("en_GB-alan-medium") == tmp_path / "en_GB-alan-medium.onnx"
+
+
+def test_a_missing_voice_is_not_a_voice(monkeypatch, tmp_path):
+    monkeypatch.setenv("BOOGEYMAN_VOICES", str(tmp_path))
+    assert fv.piper_model("en_US-nobody-medium") is None
+
+
+def test_the_local_voice_says_which_one_it_is():
+    assert fv.PiperTTS(Path("/voices/en_GB-alan-medium.onnx")).label == "piper:en_GB-alan-medium"
+
+
+def test_the_local_voice_resamples_to_the_speaker_rate(monkeypatch):
+    fake_piper(monkeypatch, rate=22050)
+    tts = fv.PiperTTS(Path("x.onnx"))
+    pcm = asyncio.run(tts.piece("hello"))
+    # 100 ms is 100 ms whatever the model's own rate: the Speaker is open at TTS_RATE only.
+    assert len(pcm) // 2 == pytest.approx(fv.TTS_RATE // 10, abs=2)
+
+
+def test_nothing_to_say_loads_nothing(monkeypatch):
+    seen = fake_piper(monkeypatch)
+    tts = fv.PiperTTS(Path("x.onnx"))
+    assert asyncio.run(tts.piece("   ")) == b""
+    assert seen["loads"] == 0, "an empty piece should not drag a model off disk"
+
+
+def test_the_model_is_loaded_once_and_kept(monkeypatch):
+    seen = fake_piper(monkeypatch)
+    tts = fv.PiperTTS(Path("x.onnx"))
+    for _ in range(3):
+        asyncio.run(tts.piece("hello"))
+    assert seen["loads"] == 1
+
+
+def test_warming_loads_the_model_up_front(monkeypatch):
+    seen = fake_piper(monkeypatch)
+    tts = fv.PiperTTS(Path("x.onnx"))
+    asyncio.run(tts.warm())
+    assert seen["loads"] == 1
+
+
+def test_devil_mode_slows_him_down(monkeypatch):
+    seen = fake_piper(monkeypatch)
+    tts = fv.PiperTTS(Path("x.onnx"), length_scale=0.65)
+    asyncio.run(tts.piece("hello"))
+    plain = seen["scale"]
+    tts.devil = True
+    asyncio.run(tts.piece("hello"))
+    assert seen["scale"] > plain, "devil mode should read slower, not faster"
+    assert seen["scale"] == pytest.approx(0.65 * fv.PIPER_DEVIL)
+
+
+def test_a_voice_that_will_not_load_reports_itself_unusable(monkeypatch):
+    fake_piper(monkeypatch, fail=True)
+    tts = fv.PiperTTS(Path("missing.onnx"))
+    assert asyncio.run(tts.available()) is False
+    asyncio.run(tts.warm())  # must not raise: a dead voice falls back, it doesn't crash boot
+
+
+def test_a_voice_that_loads_reports_itself_usable(monkeypatch):
+    fake_piper(monkeypatch)
+    assert asyncio.run(fv.PiperTTS(Path("x.onnx")).available()) is True
+
+
+def test_resampling_leaves_a_matching_rate_alone():
+    import numpy as np
+
+    pcm = np.arange(100, dtype=np.int16)
+    assert fv.resample(pcm, fv.TTS_RATE) is pcm
+    assert fv.resample(np.array([], dtype=np.int16), 22050).size == 0

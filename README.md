@@ -209,7 +209,7 @@ Start a sentence with **"kay"** for anything you want an answer to; the orders b
 - "Back to the normal screen" / "exit work mode" / "go home": closes the workspace.
 
 **Hands**
-- "Open Spotify" / "open my notes": launches an app, or a file in his workspace. Never through a shell, so nothing he mis-hears can be read as shell syntax.
+- "Open Spotify" / "open my notes": launches an app, or a file in his workspace. Never through a shell, so nothing he mis-hears can be read as shell syntax. On Windows he reads the Start menu rather than `PATH`, because almost nothing installs itself onto `PATH` there — Store apps included. An uninstaller is unreachable from an app's name: "open Telegram" can never arrive at *Uninstall Telegram*, even if that is the only shortcut left.
 - "Close Chrome": closes a running app. He refuses to close the shell, the desktop, or himself.
 - "What's in my workspace?" / "make me a file called ideas.txt with …": he can list and write text files, but only inside one folder (`BOOGEYMAN_WORKSPACE`, default `~/Boogeyman`). Anything that resolves outside it is refused, symlinks included.
 - "Delete notes.txt": **two steps, always.** The first attempt only arms it and makes him ask; the real delete needs you to say yes, and moves the file to `.trash` rather than destroying it. That gate lives in the code, not in his prompt, so no amount of clever phrasing skips it.
@@ -274,7 +274,27 @@ With the wake word on, the startup greeting goes on screen rather than out loud 
 
 ## How he sounds
 
-Three voices, chosen at boot by `BOOGEYMAN_TTS=auto`: ElevenLabs if its key works, otherwise **Edge**, which needs no key. Force one with `elevenlabs`, `edge` or `groq`. The ears work the same way (`BOOGEYMAN_STT`): ElevenLabs' `scribe_v2`, or Whisper large v3 turbo on Groq.
+Four voices, chosen at boot by `BOOGEYMAN_TTS=auto`: ElevenLabs if its key works, otherwise **Piper** if a voice has been downloaded, otherwise **Edge**, which needs no key at all. Force one with `elevenlabs`, `piper`, `edge` or `groq`. The ears work the same way (`BOOGEYMAN_STT`): ElevenLabs' `scribe_v2`, or Whisper large v3 on Groq.
+
+### The fast voice: Piper, on your own machine
+
+Every other option is a network call, and that is the whole cost. Piper runs on your CPU, so it cannot stall:
+
+| | first audio | speech | reading |
+|---|---|---|---|
+| **Piper** `en_GB-alan-medium` | **140 ms** | 2.01 s | 20.9 chars/sec |
+| Edge `BrianMultilingual` | 1439 ms | 1.87 s | 21.9 chars/sec |
+
+Same sentence, same machine. And 1439 ms is Edge's *good* case — being a network call it also has a bad one, which on a poor connection means three 6-second timeouts in a row.
+
+One download sets it up:
+
+```bash
+pip install piper-tts
+python -m piper.download_voices --download-dir ~/.local/share/boogeyman/voices en_GB-alan-medium
+```
+
+(On Windows the default folder is `%LOCALAPPDATA%\Boogeyman\voices`; `BOOGEYMAN_VOICES` overrides both.) Downloading a voice *is* the opt-in — once one is on disk he prefers it over Edge on his own, and it becomes the backup when ElevenLabs is primary. `PIPER_LENGTH=0.65` is the pace, and unlike Orpheus's `speed` it genuinely works. List every voice with `python -m piper.download_voices`; the `-high` models aren't worth their weight, `en_US-ryan-high` took 591 ms to alan's 140 ms and read no faster.
 
 ### The free voice
 
@@ -369,13 +389,18 @@ Start with the **terminal running `make dev`**. Every turn logs `heard:`, `comma
 
 | Problem | Fix |
 |---------|-----|
-| VOICE OFFLINE | Check a mic is connected. To pick a specific one, run `brain/.venv/bin/python -m sounddevice` and set `BOOGEYMAN_MIC` to its name or index. For the ears you need `GROQ_API_KEY` or `ELEVENLABS_API_KEY`; the voice itself needs no key. |
+| VOICE OFFLINE | The panel says which part is missing. For the ears you need `GROQ_API_KEY` or `ELEVENLABS_API_KEY`; the voice itself needs no key. A dead or absent ElevenLabs key is *not* a reason for this — he falls back to Edge and carries on. |
+| **"no microphone found" when the mic plainly works** | He already tries every input and keeps the first that returns real samples, so this means none did. On **Windows**, check **Settings → Privacy & security → Microphone → Microphone access** first: MME, DirectSound and WASAPI all run through the audio engine, so that one switch takes all three down at once while the hardware tests fine everywhere else. Startup logs `mic:` with the device he settled on, and `default mic unusable; using …` when he had to go looking. |
+| He picked the wrong microphone | `brain/.venv/bin/python -m sounddevice` lists them; set `BOOGEYMAN_MIC` to a name or index. That is obeyed exactly — he won't substitute another device if it fails, he'll tell you. |
 | **He never says anything** | By design: start the sentence with "kay". If that isn't being heard, check the log for `not for me:` lines — they print what he thought you said, which is usually the problem. `BOOGEYMAN_WAKE_WORD=0` turns the gate off. |
 | He answers things that weren't for him | Whisper is rendering something in the room as "okay". Narrow the list: `BOOGEYMAN_WAKE=kay`. |
+| **"It's not installed" when it plainly is** | He now searches the Start menu (~120 shortcuts here) and then Store apps, so this should be rare. Names match whole words only — "zoom" finds *Zoom Workplace*, but "spot" will not guess *Spotify*. Add a spoken nickname to `ALIASES` in [brain/hands.py](brain/hands.py) if you call something by a name Windows doesn't use. |
 | He opens an app nobody asked him to | An order was overheard. Orders are anchored to the start of a sentence, so this takes a sentence that genuinely begins with one — check the log for `doing it without saying so:`. `BOOGEYMAN_WAKE_FOLLOWUP=0` (the default) keeps the window shut. |
 | Saying "kay" every time is tiring | `BOOGEYMAN_WAKE_FOLLOWUP=30` lets a follow-up through for half a minute after an answer. |
 | He only says canned lines | No brain key. Set `GROQ_API_KEY` (or another provider) in `.env` and restart. |
 | "I hit the free limit…" | Every free Groq model is rate-limited. Wait the time he says, or lower `BOOGEYMAN_HISTORY` so each reply uses fewer tokens. |
+| **He's slow to answer** | Measured end to end, a turn costs: 400 ms deciding you've stopped talking (`BOOGEYMAN_END_MS`), ~1.0 s of Whisper, ~0.7 s to the brain's first token, then Edge. Edge is the big one and it is server-side — he now starts speaking on its first instalment rather than the finished file, which is ~400 ms, and the cold start is paid at boot. If it's worse than that, it's the network: check the log for `edge stalled`. |
+| **He takes forever to start talking** | That is the voice, not the brain. Edge is a round trip to Microsoft — ~1.4 s at best, and it stalls outright on a bad connection (look for `edge stalled` in the log). Install Piper above and it drops to ~140 ms with nothing left to time out. |
 | He talks too slowly | Raise `EDGE_RATE`, but read [How he sounds](#how-he-sounds) first — moving `EDGE_VOICE` to a naturally quicker reader is worth more than cranking a slow one. |
 | **He doesn't stop when you talk** | The echo gate learned too high. It's capped at `BOOGEYMAN_BARGE_CEILING=0.18` for exactly this reason: speech into a laptop mic is about 0.10 rms and a clearly raised voice about 0.20, so a gate above 0.20 can't be cleared by a human and the feature is silently dead. Very quiet speech still won't interrupt. |
 | He cuts himself off while talking | The opposite problem: his own voice from the speakers sounds like you. Use headphones, set `BOOGEYMAN_BARGE_LEVEL=1.5`, or `BOOGEYMAN_BARGE_IN=0`. |
@@ -422,6 +447,7 @@ app/
 brain/
   main.py             FastAPI app, 16 of the 18 tools the AI can call, UI actions
   voice.py            mic → speech-to-text → think → speech (with barge-in)
+  audio.py            mic capture, playback, and working out which mic can hear
   reply.py            the AI: providers, tool loop, Groq fallbacks, vision
   elevenlabs.py       the paid voice and ears
   freevoice.py        the free stack: Edge TTS, Orpheus TTS, Groq Whisper
@@ -446,7 +472,7 @@ A note on `hands.py` and `eyes.py`: he hears you through a microphone and decide
 ## Development
 
 ```bash
-make test     # Python tests (244), Rust clippy, TypeScript build
+make test     # Python tests (294), Rust clippy, TypeScript build
 make build    # release build (.deb + AppImage); bundling the Python brain is still to come
 make clean    # remove build output and the venv
 ```

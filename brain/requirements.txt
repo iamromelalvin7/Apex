@@ -12,3 +12,4 @@ edge-tts>=7.0
 miniaudio>=1.59
 mss>=10.0
 pillow>=10.0
+piper-tts>=1.8

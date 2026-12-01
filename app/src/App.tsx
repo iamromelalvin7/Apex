@@ -22,7 +22,19 @@ const MAX_LOGS = 120
 // Cards are parked for now: only the centrepiece shows. Later they appear when the boss calls (#19).
 const SHOW_CARDS = false
 
-type Capabilities = { claude: boolean; elevenlabs: boolean; mic: boolean; speaker: boolean; notes: string[] }
+type Capabilities = {
+  brain: string
+  claude: boolean
+  elevenlabs: boolean
+  tts: string | null
+  stt: string | null
+  mic: boolean
+  speaker: boolean
+  eyes: boolean
+  /** The word that makes him answer out loud, or null when he answers anything he hears. */
+  wake: string | null
+  notes: string[]
+}
 
 /** How each voice state shows on the core / eye. */
 const EYE_FOR: Record<VoiceState, EyeState> = {
@@ -212,9 +224,15 @@ export default function App() {
         const caps = r.payload.capabilities
         if (!caps) return
         caps.notes?.forEach((n) => log('warn', n))
-        if (!caps.elevenlabs) {
+        // ElevenLabs is optional - Edge and Groq Whisper cover the whole loop for free -
+        // so asking for it here reported OFFLINE on a setup that worked perfectly. What
+        // matters is whether he actually ended up with a voice, ears and a microphone.
+        if (!caps.tts) {
           setVoice('unavailable')
-          setDetail('add ELEVENLABS_API_KEY to brain/.env')
+          setDetail('no voice: see brain/.env')
+        } else if (!caps.stt) {
+          setVoice('unavailable')
+          setDetail('no ears: set GROQ_API_KEY in brain/.env')
         } else if (!caps.mic) {
           setVoice('unavailable')
           setDetail('no microphone found')

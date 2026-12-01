@@ -24,6 +24,7 @@ import os
 import re
 import wave
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import numpy as np
@@ -33,7 +34,11 @@ from reply import CONNECT_RETRIES, CONNECT_TIMEOUT, GROQ_URL, KEEPALIVE_S
 log = logging.getLogger("brain.freevoice")
 
 TTS_RATE = 24000  # what Edge gives us, and what the Speaker is opened at
-GROQ_STT_MODEL = os.environ.get("GROQ_STT_MODEL", "whisper-large-v3-turbo")
+# "turbo" is the smaller, supposedly quicker Whisper, and it is neither here: interleaved
+# against plain large-v3 on the same 3 s clip, turbo ran 1269 ms median against 1052 ms, and
+# its tail was far worse (1983 ms against 1105 ms). On a hosted model the round trip and the
+# queue dominate, so the smaller model wins nothing and loses accuracy. Measured, not assumed.
+GROQ_STT_MODEL = os.environ.get("GROQ_STT_MODEL", "whisper-large-v3")
 # Whisper leans hard on context, and out of the box it hears "I dey here" as "ID here".
 # Seeding it with the words this boss actually uses fixes most of that for free.
 STT_PROMPT = os.environ.get(
@@ -60,6 +65,9 @@ DEVIL_VOICE = os.environ.get("EDGE_DEVIL_VOICE") or DEFAULT_VOICE
 DEFAULT_RATE = os.environ.get("EDGE_RATE", "+40%")
 # A single Edge request occasionally hangs far past its usual 1.6 s. Give up and ask again.
 EDGE_TIMEOUT = float(os.environ.get("EDGE_TIMEOUT", "6"))
+# New MP3 bytes to collect before decoding again while streaming a piece. Each pass decodes
+# the buffer from the start, so decoding on every 700-byte chunk is all cost and no benefit.
+STREAM_MIN = int(os.environ.get("EDGE_STREAM_MIN", "2048"))
 EDGE_TRIES = int(os.environ.get("EDGE_TRIES", "3"))
 # Devil mode: slower and pitched down, relative to the livelier default above.
 DEVIL_RATE = os.environ.get("EDGE_DEVIL_RATE", "+4%")
@@ -69,6 +77,11 @@ DEVIL_PITCH = os.environ.get("EDGE_DEVIL_PITCH", "-25Hz")
 # (tara/leo/zac/...): Groq serves autumn, diana, hannah, austin, daniel and troy. Asking for
 # one of the others is a 400, which is how this was found.
 GROQ_TTS_MODEL = os.environ.get("GROQ_TTS_MODEL", "canopylabs/orpheus-v1-english")
+
+# Piper: the local voice. See PiperTTS for why 0.65 and why alan rather than a -high model.
+PIPER_VOICE = os.environ.get("PIPER_VOICE", "en_GB-alan-medium")
+PIPER_LENGTH = float(os.environ.get("PIPER_LENGTH", "0.65"))
+PIPER_DEVIL = float(os.environ.get("PIPER_DEVIL_LENGTH", "1.15"))  # devil mode: slower, heavier
 GROQ_TTS_VOICE = os.environ.get("GROQ_TTS_VOICE", "austin")
 GROQ_TTS_DEVIL_VOICE = os.environ.get("GROQ_TTS_DEVIL_VOICE", "daniel")
 
@@ -152,10 +165,15 @@ def decode_wav(buf: bytes) -> bytes:
         pcm = np.frombuffer(b"".join(got), dtype=np.int16)
     if chans > 1:
         pcm = pcm.reshape(-1, chans).mean(axis=1).astype(np.int16)
-    if rate != TTS_RATE and pcm.size:
-        n = int(round(pcm.size * TTS_RATE / rate))
-        pcm = np.interp(np.linspace(0, pcm.size - 1, n), np.arange(pcm.size), pcm).astype(np.int16)
-    return pcm.tobytes()
+    return resample(pcm, rate).tobytes()
+
+
+def resample(pcm: np.ndarray, rate: int) -> np.ndarray:
+    """PCM16 at `rate` -> PCM16 at TTS_RATE, which is what the Speaker is open at."""
+    if rate == TTS_RATE or not pcm.size:
+        return pcm
+    n = int(round(pcm.size * TTS_RATE / rate))
+    return np.interp(np.linspace(0, pcm.size - 1, n), np.arange(pcm.size), pcm).astype(np.int16)
 
 
 def next_piece(buf: str, first: bool, done: bool) -> tuple[str, str]:
@@ -197,14 +215,67 @@ def next_piece(buf: str, first: bool, done: bool) -> tuple[str, str]:
     return "", buf
 
 
-async def speak_live(piece, text_iter: AsyncIterator[str]) -> AsyncIterator[bytes]:
+class InFlight:
+    """One piece being synthesized in the background, handing back audio as it arrives.
+
+    A plain task can only be awaited once, for one lump of bytes. This keeps the eager start
+    that the prefetch depends on while letting a piece arrive in instalments.
+    """
+
+    def __init__(self, synth, text: str):
+        self.queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self.error: BaseException | None = None
+        self.task = asyncio.create_task(self._run(synth, text))
+
+    async def _run(self, synth, text: str) -> None:
+        try:
+            async for pcm in synth(text):
+                if pcm:
+                    self.queue.put_nowait(pcm)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.error = e  # carried, not swallowed: _speak turns it into a message on screen
+        finally:
+            self.queue.put_nowait(None)
+
+    async def audio(self) -> AsyncIterator[bytes]:
+        while True:
+            got = await self.queue.get()
+            if got is None:
+                if self.error is not None:
+                    raise self.error
+                return
+            yield got
+
+    def cancel(self) -> None:
+        self.task.cancel()
+
+
+def one_shot(piece):
+    """Dress a whole-file `piece(text) -> bytes` up as a stream of one."""
+
+    async def synth(text: str) -> AsyncIterator[bytes]:
+        pcm = await piece(text)
+        if pcm:
+            yield pcm
+
+    return synth
+
+
+async def speak_live(piece, text_iter: AsyncIterator[str], live=None) -> AsyncIterator[bytes]:
     """Speak a reply while the brain is still writing it.
 
     The brain's last token and the voice's first request used to be strictly sequential, which
     cost about a second and a half of silence on every single turn. Here the text is drained in
     the background, so the opening clause goes off to be synthesized the moment it is complete
     and the rest of the thinking happens behind the first words.
+
+    `live` is an optional streaming synthesizer. Given one, the opening clause starts playing
+    as its audio arrives instead of when the file is finished, which is another half a second
+    off the only silence the boss actually sits through.
     """
+    synth = live or one_shot(piece)
     parts: list[str] = []
     finished = asyncio.Event()
     arrived = asyncio.Event()
@@ -222,7 +293,11 @@ async def speak_live(piece, text_iter: AsyncIterator[str]) -> AsyncIterator[byte
             arrived.set()
 
     pumping = asyncio.create_task(pump())
-    flight: list[asyncio.Task[bytes]] = []
+    flight: list[InFlight] = []
+    # The piece being spoken right now. It has already left `flight`, and while it was a task
+    # that had to finish before a single byte came back it could not outlive us. Streaming, it
+    # can: barge-in leaves it mid-synthesis, so it needs cancelling by name.
+    saying: InFlight | None = None
     buf, first = "", True
     try:
         while True:
@@ -235,11 +310,12 @@ async def speak_live(piece, text_iter: AsyncIterator[str]) -> AsyncIterator[byte
                 if not p:
                     break
                 first = False
-                flight.append(asyncio.create_task(piece(p)))
+                flight.append(InFlight(synth, p))
             if flight:
-                pcm = await flight.pop(0)
-                if pcm:
+                saying = flight.pop(0)
+                async for pcm in saying.audio():
                     yield pcm
+                saying = None
                 continue  # round again: more text may have landed during that synthesis
             if done:
                 return
@@ -247,8 +323,10 @@ async def speak_live(piece, text_iter: AsyncIterator[str]) -> AsyncIterator[byte
             await arrived.wait()
     finally:  # barge-in closes the generator early; don't leave anything running
         pumping.cancel()
-        for t in flight:
-            t.cancel()
+        if saying is not None:
+            saying.cancel()
+        for f in flight:
+            f.cancel()
 
 
 async def pipeline(synth, pieces: list[str]) -> AsyncIterator[bytes]:
@@ -282,6 +360,13 @@ class EdgeTTS:
     Its ~1.6 s is server-side synthesis, not connection setup: pooling a keep-alive connection
     across turns was measured at 1876 ms average against 1712 ms for a fresh connection each
     time, so there is nothing to win there and the pooling was taken back out.
+
+    Racing two identical requests and taking whichever answered first was tried as well. Across
+    eight pairs the two finished within 10 ms of each other *every* time - 2353 ms median for
+    the winner against 2359 ms for a lone request - so the wait is a shared bottleneck, not
+    per-request luck, and hedging buys nothing but bandwidth. Rejected.
+
+    What does help is not waiting for the end of the file: see `piece_live`.
     """
 
     def __init__(self, voice: str = DEFAULT_VOICE, devil_voice: str = DEVIL_VOICE):
@@ -321,6 +406,160 @@ class EdgeTTS:
                 continue
             return await asyncio.to_thread(decode_mp3, mp3) if mp3 else b""
         raise TimeoutError(f"Edge didn't answer in {EDGE_TRIES} tries of {EDGE_TIMEOUT:.0f}s")
+
+    async def _stream_once(self, text: str) -> AsyncIterator[bytes]:
+        """One attempt at streaming synthesis: PCM out as the MP3 comes in."""
+        import edge_tts
+
+        kw = {"rate": DEVIL_RATE, "pitch": DEVIL_PITCH} if self.devil else {"rate": DEFAULT_RATE}
+        comm = edge_tts.Communicate(text, self.devil_voice if self.devil else self.voice, **kw)
+        parts = comm.stream().__aiter__()
+        buf, sent, decoded = bytearray(), 0, 0
+        while True:
+            try:
+                part = await asyncio.wait_for(parts.__anext__(), EDGE_TIMEOUT)
+            except StopAsyncIteration:
+                break
+            if part["type"] != "audio" or not part.get("data"):
+                continue
+            buf += part["data"]
+            if len(buf) - decoded < STREAM_MIN:
+                continue  # re-decoding on every tiny chunk is all cost and no benefit
+            decoded = len(buf)
+            pcm = await asyncio.to_thread(decode_mp3, bytes(buf))
+            if len(pcm) > sent:
+                yield pcm[sent:]
+                sent = len(pcm)
+        if buf:  # the tail, and the whole thing if it was too short to stream
+            pcm = await asyncio.to_thread(decode_mp3, bytes(buf))
+            if len(pcm) > sent:
+                yield pcm[sent:]
+
+    async def piece_live(self, text: str) -> AsyncIterator[bytes]:
+        """Synthesize one piece, handing audio back as it arrives rather than at the end.
+
+        Edge sends its first audio about 500 ms before its last - 1387 ms against 1896 ms
+        median here - and waiting for the complete file spends that difference on silence.
+
+        Re-decoding a growing buffer is safe: a truncated MP3 decodes to a byte-identical
+        prefix of the whole one, checked at 25%, 50% and 75% of the bytes, so each pass only
+        has to emit what is new.
+        """
+        for attempt in range(1, EDGE_TRIES + 1):
+            sent = 0
+            try:
+                async for pcm in self._stream_once(text):
+                    sent += len(pcm)
+                    yield pcm
+                return
+            except (TimeoutError, asyncio.TimeoutError):
+                if sent:
+                    # Retrying now would make him repeat words he has already said out loud.
+                    log.warning("edge stalled mid-piece; keeping the %d bytes he got", sent)
+                    return
+                log.warning("edge stalled past %.0fs, retrying (%d/%d)", EDGE_TIMEOUT, attempt, EDGE_TRIES)
+        raise TimeoutError(f"Edge didn't answer in {EDGE_TRIES} tries of {EDGE_TIMEOUT:.0f}s")
+
+    async def warm(self) -> None:
+        """Pay the cold start at boot instead of in front of the first answer.
+
+        Measured on this machine: first request of a fresh process 3968 ms against a warm
+        median of 2595 ms. Nothing was calling warm() at all, so every session was spending
+        that extra 1.4 s on its opening reply, which is the one that sets the impression.
+        """
+        try:
+            await self.piece("ready")
+        except Exception as e:
+            log.debug("edge warm-up skipped: %s", e)
+
+    async def speak(self, text: str) -> AsyncIterator[bytes]:
+        async for pcm in pipeline(self.piece, chunks(text)):
+            yield pcm
+
+
+def voices_dir() -> Path:
+    """Where downloaded Piper voices live - never the repo: they are 60-110 MB of binary."""
+    if base := os.environ.get("BOOGEYMAN_VOICES"):
+        return Path(base).expanduser()
+    if local := os.environ.get("LOCALAPPDATA"):
+        return Path(local) / "Boogeyman" / "voices"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "boogeyman" / "voices"
+
+
+def piper_model(name: str = PIPER_VOICE) -> Path | None:
+    """The voice file for `name`, if it is fully downloaded. Both halves or nothing: an
+    interrupted download leaves the .onnx without its .json and loading dies on the config."""
+    onnx = voices_dir() / f"{name}.onnx"
+    return onnx if onnx.is_file() and onnx.with_suffix(".onnx.json").is_file() else None
+
+
+class PiperTTS:
+    """Piper: a neural voice that runs here, on the CPU, with no network in the loop.
+
+    Measured on this machine, same sentence, against Edge:
+
+        first audio    140 ms   vs  1439 ms   <- 10x
+        speech        2.01 s    vs  1.87 s
+        reading      20.9 c/s   vs 21.9 c/s   <- at length_scale 0.65
+
+    And that 1439 ms is Edge's *good* case. Being a network call it also has a bad one: three
+    consecutive 6-second timeouts was an ordinary evening on this connection. Piper has no bad
+    case, because there is nothing left to time out.
+
+    `length_scale` is the pace - lower is faster - and 0.65 lands on Edge's reading speed.
+    Unlike Orpheus's `speed`, which is accepted and silently ignored, it genuinely works.
+
+    en_GB-alan-medium is the default voice. The `-high` models are not worth their weight:
+    en_US-ryan-high took 591 ms against alan's 140 ms and read no faster.
+    """
+
+    def __init__(self, model: Path, length_scale: float = PIPER_LENGTH):
+        self.model = Path(model)
+        self.length_scale = length_scale
+        self.devil = False
+        self._voice: Any = None
+
+    @property
+    def label(self) -> str:
+        return f"piper:{self.model.stem}"
+
+    def _load(self) -> Any:
+        if self._voice is None:
+            from piper import PiperVoice
+
+            self._voice = PiperVoice.load(self.model)
+        return self._voice
+
+    def _synth(self, text: str) -> bytes:
+        from piper import SynthesisConfig
+
+        voice = self._load()
+        scale = self.length_scale * (PIPER_DEVIL if self.devil else 1.0)
+        parts = [c.audio_int16_bytes for c in voice.synthesize(text, syn_config=SynthesisConfig(length_scale=scale))]
+        pcm = np.frombuffer(b"".join(parts), dtype=np.int16)
+        return resample(pcm, voice.config.sample_rate).tobytes()
+
+    async def piece(self, text: str) -> bytes:
+        """Synthesis is CPU work, so it goes to a thread. Running it on the event loop would
+        freeze the mic, the barge-in watcher and every UI update for the whole of it."""
+        if not text.strip():
+            return b""
+        return await asyncio.to_thread(self._synth, text)
+
+    async def warm(self) -> None:
+        """Loading the model costs about 800 ms, once. Pay it at boot, not mid-sentence."""
+        try:
+            await asyncio.to_thread(self._load)
+        except Exception as e:
+            log.debug("piper warm-up skipped: %s", e)
+
+    async def available(self) -> bool:
+        try:
+            await asyncio.to_thread(self._load)
+            return True
+        except Exception as e:
+            log.info("piper can't be used (%s)", str(e)[:140])
+            return False
 
     async def speak(self, text: str) -> AsyncIterator[bytes]:
         async for pcm in pipeline(self.piece, chunks(text)):
@@ -503,6 +742,11 @@ class FallbackTTS:
         and this starts answering, so later turns get the live streaming path for free.
         """
         return getattr(self.live, "piece", None)
+
+    @property
+    def piece_live(self):
+        """The live voice's streaming synthesis, if it has one. Edge does; ElevenLabs doesn't."""
+        return getattr(self.live, "piece_live", None)
 
     async def warm(self) -> None:
         """Warm the backup too: it is the one that will still be cold when it's needed."""

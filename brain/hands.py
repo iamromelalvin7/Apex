@@ -19,9 +19,11 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import time
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -119,6 +121,143 @@ def pretty(p: Path) -> str:
         return str(p)
 
 
+# ── finding what's actually installed (Windows) ──
+#
+# The alias table above only ever covered the dozen apps worth hard-coding. Everything else
+# fell through to shutil.which, which sees PATH and nothing else - and on Windows almost no
+# application puts itself on PATH. Spotify, Brave, Word, Telegram, VLC, Zoom and OBS are all
+# installed on this machine and not one of them is on it, so he reported every one of them as
+# not installed.
+#
+# Windows' own answer to "what is installed" is the Start menu, so ask that: ~120 shortcuts
+# naming every desktop app, sitting on disk as ordinary files, no subprocess needed. Store
+# apps have no shortcut file, and those fall back to Get-StartApps - a PowerShell launch, so
+# it is only paid once the free path has already missed.
+
+APP_SUFFIXES = (".lnk", ".url")
+APP_TTL = 60.0  # seconds to trust a scan: long enough to be free, short enough to spot an install
+APP_SCAN_TIMEOUT = 12.0
+
+# Start menu entries that share a name with the app but are emphatically not the app. Without
+# this, "open telegram" is a coin flip between Telegram and Uninstall Telegram.
+NOT_THE_APP = re.compile(
+    r"\b(uninstall|uninstaller|remove|repair|readme|read\s?me|release\s?notes|documentation|"
+    r"docs|help|manual|website|home\s?page|support|licen[cs]e|changelog|safe\s?mode|"
+    r"troubleshoot|reset|recovery|debug|skinned|configuration\s+tool)\b",
+    re.I,
+)
+
+_shortcuts: tuple[float, dict[str, str]] = (0.0, {})
+_store: tuple[float, dict[str, str]] = (0.0, {})
+
+
+def start_menu_dirs() -> list[Path]:
+    """Where Windows keeps the Start menu: one for everyone, one for this user."""
+    out = []
+    for var in ("ProgramData", "APPDATA"):
+        base = os.environ.get(var)
+        if base:
+            out.append(Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
+    return [d for d in out if d.is_dir()]
+
+
+def shortcut_apps(refresh: bool = False) -> dict[str, str]:
+    """Every Start menu shortcut, as {lowercased name: path to the .lnk}."""
+    global _shortcuts
+    at, cached = _shortcuts
+    if not refresh and cached and time.monotonic() - at < APP_TTL:
+        return cached
+    found: dict[str, str] = {}
+    for d in start_menu_dirs():
+        try:
+            for p in d.rglob("*"):
+                if p.suffix.lower() in APP_SUFFIXES:
+                    found.setdefault(p.stem.lower(), str(p))
+        except OSError as e:  # a permission hole somewhere in the tree shouldn't stop the rest
+            log.debug("couldn't read %s: %s", d, e)
+    _shortcuts = (time.monotonic(), found)
+    return found
+
+
+def store_apps(refresh: bool = False) -> dict[str, str]:
+    """Start menu entries with no shortcut file - Store apps - as {name: launch id}.
+
+    `shell:AppsFolder\\<id>` is how Explorer itself starts these; there is no path to run.
+    """
+    global _store
+    at, cached = _store
+    if not refresh and cached and time.monotonic() - at < APP_TTL:
+        return cached
+    apps: dict[str, str] = {}
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "Get-StartApps | ForEach-Object { $_.Name + '|' + $_.AppID }"],
+            capture_output=True, text=True, timeout=APP_SCAN_TIMEOUT, check=False,
+        )
+        for line in done.stdout.splitlines():
+            name, _, app_id = line.partition("|")
+            if name.strip() and app_id.strip():
+                apps.setdefault(name.strip().lower(), app_id.strip())
+    except (OSError, subprocess.SubprocessError) as e:
+        log.debug("couldn't list store apps: %s", e)
+    _store = (time.monotonic(), apps)
+    return apps
+
+
+def best_match(want: str, names: Iterable[str]) -> str | None:
+    """The closest installed app name to what he was asked for, or None.
+
+    Exact beats prefix beats whole-word, and shorter beats longer, so "vlc" lands on VLC media
+    player rather than VLC media player skinned.
+
+    An uninstaller is not merely ranked below the app, it is unreachable: asking for Telegram
+    must never be able to arrive at Uninstall Telegram, not even when the shortcut for the app
+    itself is missing and the uninstaller is the only thing left matching the name. The one way
+    through is to ask for it in those words, which is what `odd` allows.
+    """
+    want = " ".join(want.lower().split())
+    if not want:
+        return None
+    odd = bool(NOT_THE_APP.search(want))
+    word = re.compile(rf"\b{re.escape(want)}\b")
+    best: str | None = None
+    score: tuple = ()
+    for n in names:
+        if NOT_THE_APP.search(n) and not odd:
+            continue
+        if n == want:
+            rank = 0
+        elif n.startswith(want) and not n[len(want) : len(want) + 1].isalnum():
+            # A prefix only counts if it ends a word: "zoom" may reach Zoom Workplace and
+            # "notepad" may reach Notepad++, but "spot" must not quietly become Spotify.
+            rank = 1
+        elif word.search(n):
+            rank = 2
+        else:
+            continue
+        here = (rank, len(n), n)
+        if best is None or here < score:
+            best, score = n, here
+    return best
+
+
+def find_installed(want: str) -> list[str] | None:
+    """Argv for an installed Windows app matching `want`, or None if there isn't one."""
+    if not WINDOWS:
+        return None
+    for refresh in (False, True):  # a miss is worth one re-scan: it may have just been installed
+        apps = shortcut_apps(refresh=refresh)
+        hit = best_match(want, apps)
+        if hit is not None:
+            return [apps[hit]]  # a .lnk; ShellExecute knows what to do with it
+    store = store_apps()
+    hit = best_match(want, store)
+    if hit is not None:
+        return ["explorer.exe", f"shell:AppsFolder\\{store[hit]}"]
+    return None
+
+
 # ── opening apps ──
 def resolve_command(name: str) -> list[str]:
     """Turn a spoken app name into argv. Never involves a shell."""
@@ -131,7 +270,14 @@ def resolve_command(name: str) -> list[str]:
     found = shutil.which(target)
     if found:
         return [found]
-    # Not on PATH. It may still be a document in the workspace, or a shell-registered app.
+    # Not on PATH, which on Windows means nearly everything. Try what is actually installed,
+    # under the spoken name first and the alias second: "word" is a Start menu entry while
+    # the alias "winword" is not, and for "vs code" it is the other way round.
+    for candidate in dict.fromkeys((want, target)):
+        argv = find_installed(candidate)
+        if argv:
+            return argv
+    # It may still be a document in the workspace, or a shell-registered app.
     try:
         p = safe_path(want)
         if p.exists():
@@ -147,8 +293,11 @@ def open_app(name: str) -> str:
     argv = resolve_command(name)
     target = argv[0]
     try:
-        if WINDOWS and not os.path.isabs(target):
-            os.startfile(target)  # type: ignore[attr-defined]  # ShellExecute: no shell parsing
+        if WINDOWS and len(argv) == 1:
+            # ShellExecute rather than CreateProcess: it is the only one that will open a
+            # shortcut, a document or a protocol like ms-settings:, and it still does no shell
+            # parsing. CreateProcess refuses a .lnk outright, which is most of what we find.
+            os.startfile(target)  # type: ignore[attr-defined]
         elif WINDOWS:
             subprocess.Popen(argv, close_fds=True)
         else:

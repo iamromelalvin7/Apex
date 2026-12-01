@@ -295,7 +295,8 @@ class VoiceLoop:
                 await self.emit("voice.reply", {"text": out})
                 shown = True
 
-        played = await self._speak(speak_live(piece, written()))
+        live = getattr(self.tts_obj, "piece_live", None)
+        played = await self._speak(speak_live(piece, written(), live=live))
         out = "".join(said).strip()
         if out and not shown:  # cut off before the brain finished
             log.info("reply (cut short): %r", out[:160])

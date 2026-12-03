@@ -313,3 +313,66 @@ def test_the_shortcut_scan_is_cached(monkeypatch):
     hands.shortcut_apps()
     hands.shortcut_apps()
     assert len(calls) == 1, "a second lookup inside the window should not rescan the disk"
+
+
+# ── links, keys, documents, desktop apps ──
+@pytest.mark.parametrize("bad", ["file:///etc/passwd", "javascript:alert(1)", "ftp://x.com", "https://a b.com", ""])
+def test_open_url_refuses_dangerous_links(bad, monkeypatch):
+    monkeypatch.setattr(hands.subprocess, "Popen", lambda *a, **k: pytest.fail("must not open"))
+    with pytest.raises(hands.Unsafe):
+        hands.open_url(bad)
+
+
+def test_open_url_adds_https(monkeypatch):
+    seen = []
+    monkeypatch.setattr(hands, "WINDOWS", False)
+    monkeypatch.setattr(hands.subprocess, "Popen", lambda argv, **k: seen.append(argv))
+    hands.open_url("youtube.com")
+    assert seen == [["xdg-open", "https://youtube.com"]]
+
+
+@pytest.mark.parametrize("combo,n", [("Return", 1), ("ctrl+s", 2), ("ctrl+shift+t", 3), ("F5", 1), ("+", 1)])
+def test_key_combos_parse(combo, n):
+    assert len(hands.parse_combo(combo)) == n
+
+
+def test_unknown_keys_are_refused():
+    with pytest.raises(hands.Unsafe):
+        hands.parse_combo("hyperjump")
+
+
+def test_create_document_writes_a_real_docx():
+    import docx
+
+    out = hands.create_document("letters/hello", "Hello", "# Intro\nA line.\n- a bullet\n1. a step", open_after=False)
+    p = ws() / "letters" / "hello.docx"
+    assert "Saved" in out and p.exists()
+    styles = [(x.style.name, x.text) for x in docx.Document(str(p)).paragraphs]
+    assert ("Title", "Hello") in styles and ("Heading 1", "Intro") in styles
+    assert ("List Bullet", "a bullet") in styles and ("List Number", "a step") in styles
+
+
+def test_create_document_refuses_silent_overwrite():
+    hands.create_document("keep-doc", "", "v1", open_after=False)
+    assert "already exists" in hands.create_document("keep-doc", "", "v2", open_after=False)
+
+
+def test_create_document_stays_in_the_workspace():
+    with pytest.raises(hands.Unsafe):
+        hands.create_document("../../escape", "", "x", open_after=False)
+
+
+def test_desktop_entries_find_apps_by_name_and_keyword(tmp_path, monkeypatch):
+    (tmp_path / "zapzap.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=ZapZap\nKeywords=WhatsApp;Chat;\n", encoding="utf-8")
+    (tmp_path / "tg.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Telegram\n\n[Desktop Action quit]\nName=Quit Telegram\n", encoding="utf-8")
+    (tmp_path / "hidden.desktop").write_text("[Desktop Entry]\nName=Secret\nNoDisplay=true\n", encoding="utf-8")
+    monkeypatch.setattr(hands, "DESKTOP_DIRS", (str(tmp_path),))
+    monkeypatch.setattr(hands, "WINDOWS", False)
+    hands._desktop = (0.0, {}, {})
+    assert hands.find_installed("whatsapp")[-1].endswith("zapzap.desktop")
+    assert hands.find_installed("telegram")[-1].endswith("tg.desktop")
+    assert hands.find_installed("quit telegram") is None, "a desktop action is not an app"
+    assert hands.find_installed("secret") is None
+    hands._desktop = (0.0, {}, {})

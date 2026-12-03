@@ -27,7 +27,10 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import config
 import eyes
 import hands
+import messaging
 import wake
+from control import STOP as CONTROL_STOP
+from control import Control
 from commands import Commands
 from memory import Memory
 from reply import Replier
@@ -95,6 +98,8 @@ study = Study(
     quiet=lambda: not voice.speaking,
     hush=lambda: voice.hush(),
 )
+# Taking control of the mouse and keyboard. Same late binding as study: voice doesn't exist yet.
+control = Control(settings.anthropic_key, lambda t: voice.say(t), hub.emit, screen=eyes.SCREEN)
 ORPHEUS_NOTE = (
     "Orpheus can't be used with this key, so the Edge voice is being used instead. That is no "
     "loss: measured head to head, Orpheus starts about 600ms sooner but then talks 1.43s "
@@ -144,6 +149,19 @@ async def run_research(query: str) -> str:
     return "\n".join(lines)
 
 
+def control_command(text: str) -> str | None:
+    """While he is driving, "stop" means let go of the mouse, before anything else gets a look.
+
+    Checked first and without the model on purpose: it is the kill switch, and it has to work
+    when the brain is slow, rate-limited or offline.
+    """
+    if control.running and len(text.split()) <= 8 and CONTROL_STOP.search(text.strip()):
+        control.stop(quiet=True)
+        log.info("control: stop requested by voice")
+        return "Stopping. Hands off."
+    return None
+
+
 async def study_command(text: str) -> str | None:
     """Study mode's own triggers, which run ahead of everything else.
 
@@ -163,6 +181,9 @@ async def study_command(text: str) -> str | None:
 
 async def think(text: str) -> str:
     """Built-in commands first (instant, offline), then the LLM."""
+    said = control_command(text)
+    if said is not None:
+        return said
     said = await study_command(text)
     if said is not None:
         return said
@@ -186,6 +207,10 @@ async def think_stream(text: str) -> AsyncIterator[str]:
     The first two tiers answer instantly and have nothing to stream, so they yield once. Only
     the LLM tier benefits, which is also the only one that was ever slow.
     """
+    said = control_command(text)
+    if said is not None:
+        yield said
+        return
     said = await study_command(text)
     if said is not None:
         yield said
@@ -538,6 +563,225 @@ replier.add_tool(
         },
     },
     tool_study,
+)
+
+
+# ── control, media, documents, messages ──
+async def tool_take_control(args: dict[str, Any]) -> str:
+    return control.start(str(args.get("task", "")))
+
+
+async def tool_stop_control(args: dict[str, Any]) -> str:
+    return "Stopping." if control.stop(quiet=True) else "I'm not in control of anything right now."
+
+
+async def tool_play_music(args: dict[str, Any]) -> str:
+    return await _hands(hands.play_music, str(args.get("query", "")))
+
+
+async def tool_stop_music(args: dict[str, Any]) -> str:
+    return await _hands(hands.stop_music)
+
+
+async def tool_media(args: dict[str, Any]) -> str:
+    return await _hands(hands.media, str(args.get("action", "")), int(args.get("times") or 1))
+
+
+async def tool_open_website(args: dict[str, Any]) -> str:
+    return await _hands(hands.open_url, str(args.get("url", "")))
+
+
+async def tool_create_document(args: dict[str, Any]) -> str:
+    return await _hands(
+        hands.create_document,
+        str(args.get("name", "")),
+        str(args.get("title", "")),
+        str(args.get("body", "")),
+        bool(args.get("overwrite", False)),
+        bool(args.get("open", True)),
+    )
+
+
+async def tool_send_message(args: dict[str, Any]) -> str:
+    app, to, text = str(args.get("app", "")), str(args.get("to", "")), str(args.get("text", ""))
+    if bool(args.get("confirmed")) and control.running:
+        return "Error: I'm already in control doing something else. Wait for it, or tell him to say stop."
+    try:
+        said, task = messaging.prepare_message(app, to, text, bool(args.get("confirmed", False)))
+    except hands.Unsafe as e:
+        return f"Refused: {e}"
+    if task is None:
+        return said
+    if not control.available:
+        return "Error: sending chat messages needs ANTHROPIC_API_KEY, because it drives the app on screen."
+    await _hands(hands.open_app, messaging.chat_app(app))  # best effort; the control loop copes if it's already open
+    await asyncio.sleep(2.0)
+    started = control.start(task, approved=True)
+    return said if not started.startswith("Error") else started
+
+
+async def tool_send_email(args: dict[str, Any]) -> str:
+    return await _hands(
+        messaging.send_email, str(args.get("to", "")), str(args.get("subject", "")),
+        str(args.get("body", "")), bool(args.get("confirmed", False)),
+    )
+
+
+async def tool_draft_email(args: dict[str, Any]) -> str:
+    return await _hands(messaging.draft_email, str(args.get("to", "")), str(args.get("subject", "")), str(args.get("body", "")))
+
+
+replier.add_tool(
+    {
+        "name": "take_control",
+        "description": "Take control of the boss's mouse and keyboard to do a task on screen yourself: click "
+        "through an app or website, fill something in, find and open things, play a specific video. Use it when "
+        "he says 'take control', 'do it for me', 'click X', or when a task needs clicking that no other tool covers. "
+        "It runs in the background and you'll report when done; he stops it by saying stop or moving the mouse. "
+        "Describe the task fully in plain words. It will NOT send, post, pay, delete or submit anything: for "
+        "WhatsApp/Telegram messages use send_message, for email use send_email.",
+        "parameters": {
+            "type": "object",
+            "properties": {"task": {"type": "string", "description": "What to get done on screen, fully specified."}},
+            "required": ["task"],
+        },
+    },
+    tool_take_control,
+)
+replier.add_tool(
+    {
+        "name": "stop_control",
+        "description": "Let go of the mouse and keyboard: stop a take_control run in progress.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    tool_stop_control,
+)
+replier.add_tool(
+    {
+        "name": "play_music",
+        "description": "Play a song, artist, album or mix: finds it on YouTube and plays the audio. Use for "
+        "'play Sarkodie', 'play some afrobeats', 'put on Essence by Wizkid'.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "What to play, as he said it (artist and/or song)."}},
+            "required": ["query"],
+        },
+    },
+    tool_play_music,
+)
+replier.add_tool(
+    {
+        "name": "stop_music",
+        "description": "Stop the music that play_music started.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    tool_stop_music,
+)
+replier.add_tool(
+    {
+        "name": "media_control",
+        "description": "Press the media keys: pause/resume, next or previous track, volume up/down, mute. Works "
+        "on whatever is playing (the music you started, YouTube, VLC, Spotify).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": list(hands.MEDIA_ACTIONS)},
+                "times": {"type": "integer", "description": "For volume: how many steps (default 1, about 5% each)."},
+            },
+            "required": ["action"],
+        },
+    },
+    tool_media,
+)
+replier.add_tool(
+    {
+        "name": "open_website",
+        "description": "Open a website or link in his browser: 'open youtube', 'go to gmail.com'.",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string", "description": "Address, e.g. 'youtube.com' or a full https link."}},
+            "required": ["url"],
+        },
+    },
+    tool_open_website,
+)
+replier.add_tool(
+    {
+        "name": "create_document",
+        "description": "Write a proper Word document (.docx, or .pdf/.odt) in his workspace and open it. Use for "
+        "letters, reports, CVs, notes, proposals. Write the full content yourself. In body use '# ' for headings, "
+        "'- ' for bullets, '1. ' for numbered points, blank lines between paragraphs. Only set overwrite=true after "
+        "he agreed to replace an existing file.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "File name, e.g. 'letters/landlord.docx'."},
+                "title": {"type": "string", "description": "Title at the top of the document."},
+                "body": {"type": "string", "description": "The document's content."},
+                "overwrite": {"type": "boolean"},
+                "open": {"type": "boolean", "description": "Open it after saving (default true)."},
+            },
+            "required": ["name", "body"],
+        },
+    },
+    tool_create_document,
+)
+replier.add_tool(
+    {
+        "name": "send_message",
+        "description": "Send a WhatsApp or Telegram message to one of his contacts by driving the app on screen. "
+        "ALWAYS call first with confirmed=false: it gives you the exact read-back question. Only call again with "
+        "confirmed=true, with the identical app, to and text, after he has said yes out loud. If he changes a word, "
+        "start over with confirmed=false.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "app": {"type": "string", "enum": ["whatsapp", "telegram"]},
+                "to": {"type": "string", "description": "Contact name as it appears in the app."},
+                "text": {"type": "string", "description": "Exactly what to send."},
+                "confirmed": {"type": "boolean", "description": "true only after he said yes to the read-back."},
+            },
+            "required": ["app", "to", "text", "confirmed"],
+        },
+    },
+    tool_send_message,
+)
+replier.add_tool(
+    {
+        "name": "send_email",
+        "description": "Send an email from his account. ALWAYS call first with confirmed=false: it gives you the "
+        "read-back question. Only call again with confirmed=true, with identical to/subject/body, after he said yes. "
+        "Needs exact email addresses; ask him if you don't have one. If direct sending isn't set up it opens a "
+        "filled-in draft instead and tells you so.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string", "description": "Email address(es), comma-separated."},
+                "subject": {"type": "string"},
+                "body": {"type": "string", "description": "The full email, written by you, signed off as him."},
+                "confirmed": {"type": "boolean", "description": "true only after he said yes to the read-back."},
+            },
+            "required": ["to", "subject", "body", "confirmed"],
+        },
+    },
+    tool_send_email,
+)
+replier.add_tool(
+    {
+        "name": "draft_email",
+        "description": "Open a filled-in email draft in his mail app without sending it, so he can check it and "
+        "press Send himself. Use when he says 'draft' or 'write an email' rather than 'send'.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string"},
+                "subject": {"type": "string"},
+                "body": {"type": "string"},
+            },
+            "required": ["to", "subject", "body"],
+        },
+    },
+    tool_draft_email,
 )
 
 

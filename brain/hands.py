@@ -1,4 +1,8 @@
-"""The Boogeyman's hands: opening and closing apps, and creating and deleting files.
+"""The Boogeyman's hands: apps, links, files and documents, music, and the raw mouse and keyboard.
+
+The raw mouse and keyboard functions (click, press_combo, type_raw...) are only called by the
+take-control loop in control.py, which looks at the screen before every action. The chat brain
+never gets a "click at x,y" tool of its own: it would be clicking blind.
 
 He hears you through a microphone and decides with a language model, so both of those can be
 wrong. Three rules keep a mis-heard sentence from doing real damage:
@@ -46,10 +50,14 @@ ALIASES: dict[str, dict[str, str]] = {
         "code": "code", "word": "winword", "excel": "excel",
     },
     "linux": {
-        "browser": "xdg-open", "firefox": "firefox", "chrome": "google-chrome",
+        # x-www-browser is Debian's "the default browser" command. xdg-open used to sit here,
+        # and xdg-open with nothing to open does nothing at all.
+        "browser": "x-www-browser", "firefox": "firefox", "chrome": "google-chrome",
         "brave": "brave-browser", "files": "nautilus", "file manager": "nautilus",
         "terminal": "gnome-terminal", "calculator": "gnome-calculator", "text editor": "gedit",
         "vs code": "code", "vscode": "code", "code": "code", "spotify": "spotify",
+        "word": "lowriter", "writer": "lowriter", "documents": "lowriter",
+        "excel": "localc", "spreadsheet": "localc", "email": "thunderbird", "mail": "thunderbird",
     },
 }
 
@@ -165,7 +173,9 @@ def shortcut_apps(refresh: bool = False) -> dict[str, str]:
     """Every Start menu shortcut, as {lowercased name: path to the .lnk}."""
     global _shortcuts
     at, cached = _shortcuts
-    if not refresh and cached and time.monotonic() - at < APP_TTL:
+    # `at`, not `cached`: an empty scan is still an answer, and testing the dict made a machine
+    # with no Start menu rescan on every single lookup.
+    if not refresh and at and time.monotonic() - at < APP_TTL:
         return cached
     found: dict[str, str] = {}
     for d in start_menu_dirs():
@@ -242,9 +252,94 @@ def best_match(want: str, names: Iterable[str]) -> str | None:
     return best
 
 
+# ── finding what's installed (Linux) ──
+#
+# The same problem as the Start menu, with the same answer. Flatpak and snap apps are nowhere
+# near PATH - Telegram here is `flatpak run org.telegram.desktop`, WhatsApp is ZapZap under
+# /snap/bin - but every desktop app leaves a .desktop file behind so the menu can show it. Its
+# Name is what people call it, and its Keywords catch the rest: nobody says "open ZapZap", they
+# say "open WhatsApp", and ZapZap lists WhatsApp as a keyword.
+
+DESKTOP_DIRS = (
+    "/usr/share/applications",
+    "/usr/local/share/applications",
+    "~/.local/share/applications",
+    "/var/lib/flatpak/exports/share/applications",
+    "~/.local/share/flatpak/exports/share/applications",
+    "/var/lib/snapd/desktop/applications",
+)
+
+# name -> desktop file, keyword -> desktop file
+_desktop: tuple[float, dict[str, str], dict[str, str]] = (0.0, {}, {})
+
+
+def _desktop_entry(path: Path) -> dict[str, str]:
+    """The [Desktop Entry] group of a .desktop file. Actions like "Quit Telegram" live in their
+    own groups further down, and must not be mistaken for the app."""
+    out: dict[str, str] = {}
+    group = ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            group = line
+            continue
+        if group == "[Desktop Entry]" and "=" in line:
+            k, _, v = line.partition("=")
+            out.setdefault(k.strip(), v.strip())
+    return out
+
+
+def desktop_apps(refresh: bool = False) -> tuple[dict[str, str], dict[str, str]]:
+    """Every launchable app on this desktop: ({name: .desktop path}, {keyword: .desktop path})."""
+    global _desktop
+    at, names, words = _desktop
+    if not refresh and at and time.monotonic() - at < APP_TTL:
+        return names, words
+    names, words = {}, {}
+    for d in DESKTOP_DIRS:
+        base = Path(d).expanduser()
+        if not base.is_dir():
+            continue
+        for p in sorted(base.glob("*.desktop")):
+            e = _desktop_entry(p)
+            if e.get("Type", "Application") != "Application":
+                continue
+            if e.get("NoDisplay", "").lower() == "true" or e.get("Hidden", "").lower() == "true":
+                continue
+            name = " ".join(e.get("Name", "").lower().split())
+            if name:
+                names.setdefault(name, str(p))
+            extra = e.get("Keywords", "").split(";") + [e.get("GenericName", "")]
+            for w in extra:
+                w = " ".join(w.lower().split())
+                if w:
+                    words.setdefault(w, str(p))
+    _desktop = (time.monotonic(), names, words)
+    return names, words
+
+
+def _launch_desktop(path: str) -> list[str]:
+    """Argv that starts a .desktop file the way the menu would."""
+    if shutil.which("gtk-launch"):
+        return ["gtk-launch", Path(path).name]
+    return ["gio", "launch", path]
+
+
 def find_installed(want: str) -> list[str] | None:
-    """Argv for an installed Windows app matching `want`, or None if there isn't one."""
+    """Argv for an installed app matching `want`, or None if there isn't one."""
     if not WINDOWS:
+        for refresh in (False, True):
+            names, words = desktop_apps(refresh=refresh)
+            hit = best_match(want, names)
+            if hit is not None:
+                return _launch_desktop(names[hit])
+            hit = best_match(want, words)
+            if hit is not None:
+                return _launch_desktop(words[hit])
         return None
     for refresh in (False, True):  # a miss is worth one re-scan: it may have just been installed
         apps = shortcut_apps(refresh=refresh)
@@ -281,7 +376,9 @@ def resolve_command(name: str) -> list[str]:
     try:
         p = safe_path(want)
         if p.exists():
-            return [str(p)]
+            # On Linux a bare path in argv means "execute this", which is not what opening a
+            # document is. xdg-open hands it to whatever the desktop opens that type with.
+            return [str(p)] if WINDOWS else ["xdg-open", str(p)]
     except Unsafe:
         pass
     if WINDOWS:
@@ -522,3 +619,418 @@ def delete_file(name: str, confirmed: bool = False) -> str:
     dest = _to_trash(p)
     log.info("deleted %s -> %s", p, dest)
     return f"Deleted {pretty(p)}. It's in the workspace trash folder if you want it back."
+
+
+# ── opening things that aren't apps: documents and links ──
+# Schemes a link may use. Web pages, a pre-filled email, and the deep links the chat apps
+# register for themselves. Anything else (file:, javascript:, a custom handler some installer
+# left behind) is refused, because xdg-open will happily run whatever claims a scheme.
+URL_SCHEMES = {"http", "https", "mailto", "tg", "whatsapp", "spotify"}
+
+
+def open_path(p: Path) -> None:
+    """Open a file the way double-clicking it would."""
+    try:
+        if WINDOWS:
+            os.startfile(str(p))  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", str(p)], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        raise Unsafe(f"that wouldn't open: {e}") from None
+
+
+def open_url(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    u = str(url or "").strip()
+    if not u:
+        raise Unsafe("you didn't say which website")
+    scheme_like = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):(?!\d)", u)
+    if "://" not in u and scheme_like and scheme_like.group(1).lower() not in URL_SCHEMES:
+        # "javascript:..." or "file:..." without slashes: a scheme, not a bare host name.
+        raise Unsafe(f"I don't open {scheme_like.group(1)} links")
+    if "://" not in u and not (scheme_like and scheme_like.group(1).lower() in URL_SCHEMES):
+        u = "https://" + u  # "open youtube.com", "localhost:3000"
+    if any(c.isspace() or ord(c) < 32 for c in u):
+        raise Unsafe("that link has spaces or control characters in it")
+    scheme = urlsplit(u).scheme.lower()
+    if scheme not in URL_SCHEMES:
+        raise Unsafe(f"I don't open {scheme or 'that kind of'} links")
+    try:
+        if WINDOWS:
+            os.startfile(u)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", u], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        raise Unsafe(f"that wouldn't open: {e}") from None
+    log.info("opened link %s", u[:200])
+    return f"Opened {u[:80]}."
+
+
+# ── mouse and keyboard ──
+#
+# The raw primitives behind "take control" (control.py). These are deliberately NOT tools the
+# chat brain can call on its own: a click at a coordinate is only safe when whoever picked the
+# coordinate has just looked at the screen, and only the control loop does that.
+
+def _pynput() -> tuple[Any, Any]:
+    try:
+        from pynput import keyboard, mouse
+    except ImportError:
+        raise Unsafe("mouse and keyboard control needs the pynput package; run 'make setup' again") from None
+    return keyboard, mouse
+
+
+def _key(name: str) -> Any:
+    """One key, as Claude's computer tool spells it (xdotool names: Return, ctrl, Page_Down,
+    super, F5, a) or as a person would (enter, esc)."""
+    keyboard, _ = _pynput()
+    K = keyboard.Key
+    raw = name.strip()
+    n = raw.lower().replace("-", "_")
+    table = {
+        "return": K.enter, "enter": K.enter, "kp_enter": K.enter, "tab": K.tab, "space": K.space,
+        "escape": K.esc, "esc": K.esc, "backspace": K.backspace, "delete": K.delete, "del": K.delete,
+        "up": K.up, "down": K.down, "left": K.left, "right": K.right, "home": K.home, "end": K.end,
+        "page_up": K.page_up, "pageup": K.page_up, "prior": K.page_up,
+        "page_down": K.page_down, "pagedown": K.page_down, "next": K.page_down,
+        "ctrl": K.ctrl, "control": K.ctrl, "control_l": K.ctrl, "ctrl_l": K.ctrl, "control_r": K.ctrl_r,
+        "alt": K.alt, "alt_l": K.alt, "alt_r": K.alt_r, "shift": K.shift, "shift_l": K.shift,
+        "shift_r": K.shift_r, "super": K.cmd, "super_l": K.cmd, "cmd": K.cmd, "win": K.cmd,
+        "meta": K.cmd, "caps_lock": K.caps_lock, "capslock": K.caps_lock,
+        "minus": "-", "plus": "+", "equal": "=", "comma": ",", "period": ".", "slash": "/",
+        "xf86audioplay": K.media_play_pause, "xf86audiopause": K.media_play_pause,
+        "xf86audionext": K.media_next, "xf86audioprev": K.media_previous,
+        "xf86audioraisevolume": K.media_volume_up, "xf86audiolowervolume": K.media_volume_down,
+        "xf86audiomute": K.media_volume_mute,
+    }
+    for opt in ("insert", "print_screen", "menu", "pause", "num_lock", "scroll_lock"):
+        if hasattr(K, opt):
+            table[opt] = getattr(K, opt)
+    if n in table:
+        return table[n]
+    if re.fullmatch(r"f([1-9]|1[0-9]|20)", n) and hasattr(K, n):
+        return getattr(K, n)
+    if len(raw) == 1:
+        return raw
+    raise Unsafe(f"I don't know the key {name!r}")
+
+
+def parse_combo(text: str) -> list[Any]:
+    """"ctrl+shift+t" -> [ctrl, shift, 't']. A lone "+" is the plus key."""
+    t = str(text or "").strip()
+    if not t:
+        raise Unsafe("you didn't say which key")
+    if t == "+":
+        return ["+"]
+    parts = [p for p in t.split("+") if p.strip()]
+    if not parts or len(parts) > 5:
+        raise Unsafe(f"I can't press {text!r}")
+    return [_key(p) for p in parts]
+
+
+def press_combo(text: str, repeat: int = 1) -> None:
+    keyboard, _ = _pynput()
+    kb = keyboard.Controller()
+    keys = parse_combo(text)
+    for _ in range(max(1, min(int(repeat or 1), 100))):
+        for k in keys:
+            kb.press(k)
+        for k in reversed(keys):
+            kb.release(k)
+        time.sleep(0.02)
+
+
+def hold_combo(text: str, seconds: float) -> None:
+    keyboard, _ = _pynput()
+    kb = keyboard.Controller()
+    keys = parse_combo(text)
+    for k in keys:
+        kb.press(k)
+    try:
+        time.sleep(max(0.0, min(float(seconds or 0), 10.0)))
+    finally:
+        for k in reversed(keys):
+            kb.release(k)
+
+
+def type_raw(text: str) -> None:
+    """Type with no confirmation step. Only the control loop uses this: it has looked."""
+    body = str(text or "")
+    if len(body) > MAX_TYPE:
+        raise Unsafe(f"that's too long to type ({len(body)} characters)")
+    keyboard, _ = _pynput()
+    keyboard.Controller().type(body)
+
+
+def cursor() -> tuple[int, int]:
+    _, mouse = _pynput()
+    x, y = mouse.Controller().position
+    return int(x), int(y)
+
+
+def move(x: int, y: int) -> None:
+    _, mouse = _pynput()
+    mouse.Controller().position = (int(x), int(y))
+
+
+def click(x: int | None, y: int | None, button: str = "left", count: int = 1, modifiers: str = "") -> None:
+    keyboard, mouse = _pynput()
+    m = mouse.Controller()
+    btn = {"left": mouse.Button.left, "right": mouse.Button.right, "middle": mouse.Button.middle}[button]
+    if x is not None and y is not None:
+        m.position = (int(x), int(y))
+        time.sleep(0.05)  # let the pointer land; some toolkits read hover state before the press
+    mods = parse_combo(modifiers) if modifiers else []
+    kb = keyboard.Controller()
+    for k in mods:
+        kb.press(k)
+    try:
+        m.click(btn, max(1, min(int(count), 3)))
+    finally:
+        for k in reversed(mods):
+            kb.release(k)
+
+
+def button(down: bool) -> None:
+    _, mouse = _pynput()
+    m = mouse.Controller()
+    (m.press if down else m.release)(mouse.Button.left)
+
+
+def drag(x0: int, y0: int, x1: int, y1: int) -> None:
+    _, mouse = _pynput()
+    m = mouse.Controller()
+    m.position = (int(x0), int(y0))
+    time.sleep(0.05)
+    m.press(mouse.Button.left)
+    try:
+        steps = 12  # a few intermediate points: a jump straight there doesn't register as a drag
+        for i in range(1, steps + 1):
+            m.position = (round(x0 + (x1 - x0) * i / steps), round(y0 + (y1 - y0) * i / steps))
+            time.sleep(0.015)
+    finally:
+        m.release(mouse.Button.left)
+
+
+def scroll(x: int | None, y: int | None, direction: str, amount: int, modifiers: str = "") -> None:
+    keyboard, mouse = _pynput()
+    m = mouse.Controller()
+    if x is not None and y is not None:
+        m.position = (int(x), int(y))
+    n = max(1, min(int(amount or 1), 30))
+    dx, dy = {"up": (0, n), "down": (0, -n), "left": (-n, 0), "right": (n, 0)}[direction]
+    mods = parse_combo(modifiers) if modifiers else []
+    kb = keyboard.Controller()
+    for k in mods:
+        kb.press(k)
+    try:
+        m.scroll(dx, dy)
+    finally:
+        for k in reversed(mods):
+            kb.release(k)
+
+
+# ── media: whatever is playing, wherever it is playing ──
+#
+# The media keys on a keyboard, pressed in software. The desktop routes them to whichever
+# player is active (VLC, Spotify, a YouTube tab), so this works without knowing which one.
+MEDIA_ACTIONS = ("play_pause", "next", "previous", "volume_up", "volume_down", "mute")
+
+
+def media(action: str, times: int = 1) -> str:
+    keyboard, _ = _pynput()
+    K = keyboard.Key
+    keys = {
+        "play_pause": K.media_play_pause, "next": K.media_next, "previous": K.media_previous,
+        "volume_up": K.media_volume_up, "volume_down": K.media_volume_down, "mute": K.media_volume_mute,
+    }
+    a = str(action or "").lower()
+    if a not in keys:
+        raise Unsafe(f"I don't know the media action {action!r}")
+    n = max(1, min(int(times or 1), 20)) if a.startswith("volume") else 1
+    kb = keyboard.Controller()
+    for _ in range(n):
+        kb.press(keys[a])
+        kb.release(keys[a])
+        time.sleep(0.03)
+    return {"play_pause": "Toggled play and pause.", "next": "Skipped.", "previous": "Went back.",
+            "volume_up": "Louder.", "volume_down": "Quieter.", "mute": "Toggled mute."}[a]
+
+
+# ── music ──
+#
+# "Play Sarkodie" should play Sarkodie, not open a search page and wait for a click. When
+# yt-dlp and a player are installed (both are here: yt-dlp and VLC), the first YouTube result's
+# audio streams straight into the player. Without them, the YouTube search opens in the browser
+# and the brain is told it is not playing yet, so it can say so or take control to click.
+MUSIC_LOOKUP_TIMEOUT = 40.0
+_player: subprocess.Popen | None = None
+
+
+def _music_player() -> str | None:
+    for name in ("mpv", "vlc"):
+        found = shutil.which(name)
+        if found:
+            return found
+    if WINDOWS:
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+            if base and (Path(base) / "VideoLAN" / "VLC" / "vlc.exe").exists():
+                return str(Path(base) / "VideoLAN" / "VLC" / "vlc.exe")
+    return None
+
+
+def _ytdlp() -> list[str] | None:
+    """How to run yt-dlp, preferring the copy in our own virtualenv.
+
+    YouTube changes under yt-dlp every few weeks, and a distro package goes stale: Mint's
+    2024.04 build finds the video and then reports "Requested format is not available" for
+    every one. pip keeps the venv copy current; the system one is only the fallback.
+    """
+    import importlib.util
+    import sys
+
+    if importlib.util.find_spec("yt_dlp") is not None:
+        return [sys.executable, "-m", "yt_dlp"]
+    found = shutil.which("yt-dlp")
+    return [found] if found else None
+
+
+def stop_music() -> str:
+    global _player
+    p, _player = _player, None
+    if p is None or p.poll() is not None:
+        return "Nothing of mine is playing. If it's another app, use the media pause."
+    p.terminate()
+    try:
+        p.wait(3)
+    except subprocess.TimeoutExpired:
+        p.kill()
+    return "Music stopped."
+
+
+def play_music(query: str) -> str:
+    global _player
+    from urllib.parse import quote_plus
+
+    q = " ".join(str(query or "").split())
+    if not q:
+        raise Unsafe("you didn't say what to play")
+    if len(q) > 200:
+        raise Unsafe("that's too long to search for")
+    ytdlp, player = _ytdlp(), _music_player()
+    if not (ytdlp and player):
+        open_url(f"https://www.youtube.com/results?search_query={quote_plus(q)}")
+        return (f"Opened YouTube results for {q!r}, but it is NOT playing yet (install yt-dlp and VLC "
+                "for direct play). Use take_control to click the first result if he wants it playing.")
+    try:
+        done = subprocess.run(
+            [*ytdlp, "--no-playlist", "--no-warnings", "-f", "bestaudio/best",
+             "--print", "title", "--print", "urls", f"ytsearch1:{q}"],
+            capture_output=True, text=True, timeout=MUSIC_LOOKUP_TIMEOUT, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Unsafe(f"the music search failed: {e}") from None
+    lines = [ln.strip() for ln in done.stdout.splitlines() if ln.strip()]
+    if done.returncode != 0 or len(lines) < 2 or not lines[1].startswith("http"):
+        log.warning("yt-dlp gave nothing for %r: %s", q, done.stderr[-300:])
+        open_url(f"https://www.youtube.com/results?search_query={quote_plus(q)}")
+        return (f"Couldn't stream {q!r} directly (yt-dlp may need updating), so the YouTube results are "
+                "open instead. It is NOT playing yet.")
+    title, stream = lines[0], lines[1]
+    stop_music()
+    if Path(player).stem.lower() == "mpv":
+        argv = [player, "--no-video", "--force-window=no", f"--title={title}", stream]
+    else:
+        argv = [player, "--play-and-exit", "--no-video", f"--meta-title={title}", stream]
+    try:
+        _player = subprocess.Popen(argv, start_new_session=not WINDOWS,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        raise Unsafe(f"the player wouldn't start: {e}") from None
+    log.info("playing %r via %s", title, Path(player).name)
+    return f"Playing {title}."
+
+
+# ── documents ──
+#
+# A real Word document, not a .txt with ambitions. The body is written the way he'd dictate
+# it, with the lightest markup: "# " for a heading, "- " for a bullet, "1. " for a numbered
+# point, a blank line between paragraphs. .docx opens in Word, LibreOffice and Google Docs, and
+# with LibreOffice installed it can be turned into a PDF or .odt as well.
+DOC_TYPES = (".docx", ".pdf", ".odt")
+
+
+def _write_docx(p: Path, title: str, body: str) -> None:
+    try:
+        import docx
+    except ImportError:
+        raise Unsafe("documents need the python-docx package; run 'make setup' again") from None
+    d = docx.Document()
+    if title.strip():
+        d.add_heading(title.strip(), 0)
+    for raw in body.splitlines():
+        line = raw.rstrip()
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("### "):
+            d.add_heading(s[4:], 3)
+        elif s.startswith("## "):
+            d.add_heading(s[3:], 2)
+        elif s.startswith("# "):
+            d.add_heading(s[2:], 1)
+        elif s[:2] in ("- ", "* ", "• "):
+            d.add_paragraph(s[2:], style="List Bullet")
+        elif re.match(r"^\d+[.)]\s", s):
+            d.add_paragraph(re.sub(r"^\d+[.)]\s+", "", s), style="List Number")
+        else:
+            d.add_paragraph(s)
+    d.save(str(p))
+
+
+def create_document(name: str, title: str = "", body: str = "", overwrite: bool = False, open_after: bool = True) -> str:
+    raw = str(name or "").strip() or (title.strip() or "document")
+    p = safe_path(raw)
+    if p.suffix.lower() not in DOC_TYPES:
+        # "report.txt" becomes report.docx; "Q3.plan" keeps its dot and becomes Q3.plan.docx.
+        swap = p.suffix.lower() in (".doc", ".txt", ".rtf", ".md")
+        p = p.with_suffix(".docx") if swap else p.with_name(p.name + ".docx")
+    text = str(body or "")
+    if len(text) > MAX_WRITE:
+        raise Unsafe(f"that's too long to write ({len(text)} characters)")
+    if p.exists() and not overwrite:
+        return f"{pretty(p)} already exists. Ask the boss if you should overwrite it, then call again with overwrite=true."
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.exists():
+        _to_trash(p)
+    want = p.suffix.lower()
+    if want == ".docx":
+        _write_docx(p, str(title or ""), text)
+    else:
+        soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        if not soffice:
+            raise Unsafe(f"making a {want} needs LibreOffice; I can make a .docx instead")
+        tmp = p.with_suffix(".docx")
+        if tmp.exists():  # the intermediate would clobber a real document of the same name
+            raise Unsafe(f"{pretty(tmp)} is in the way; pick another name")
+        _write_docx(tmp, str(title or ""), text)
+        try:
+            subprocess.run([soffice, "--headless", "--convert-to", want[1:], "--outdir", str(p.parent), str(tmp)],
+                           capture_output=True, timeout=90, check=False)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise Unsafe(f"converting to {want} failed: {e}") from None
+        finally:
+            tmp.unlink(missing_ok=True)
+        if not p.exists():
+            raise Unsafe(f"LibreOffice didn't produce the {want}")
+    log.info("wrote document %s", p)
+    if open_after:
+        try:
+            open_path(p)
+        except Unsafe as e:
+            return f"Saved {pretty(p)} in your workspace, but it wouldn't open: {e}"
+        return f"Saved {pretty(p)} in your workspace and opened it."
+    return f"Saved {pretty(p)} in your workspace."

@@ -52,9 +52,10 @@ BREVITY = (
     "  abilities, and don't end by offering more help. He'll ask.\n"
     "- Go long only when he actually asks for something long."
 )
-# Enough for the two sentences asked for above, with room to finish a thought. It is a backstop
-# against a runaway monologue, not the real limit: that's BREVITY.
-VOICE_TOKENS = 400
+# A backstop against a runaway monologue, not the real limit on length: that's BREVITY. It has
+# to be generous, because a tool call's arguments are output tokens too - at 400, a letter
+# written into create_document or a send_email body was cut off mid-call and never ran.
+VOICE_TOKENS = int(os.environ.get("BOOGEYMAN_REPLY_TOKENS", "4096"))
 # A screen answer is a verdict plus one line of why, so it needs less room than a chat reply.
 VISION_TOKENS = int(os.environ.get("BOOGEYMAN_VISION_TOKENS", "200"))
 # Groq's text models are blind, so a look can't ride the GROQ_FALLBACKS chain.

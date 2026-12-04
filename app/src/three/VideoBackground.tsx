@@ -11,6 +11,7 @@ function bgLog(line: string) {
 }
 
 const STALL_MS = 4000 // a video that hasn't moved for this long counts as stuck
+const STALL_TRIES = 3 // loads of one file before it's written off
 
 /** Only Linux/WebKitGTK needs the GStreamer codec packages; other webviews decode natively. */
 export const IS_LINUX =
@@ -45,7 +46,8 @@ export default function VideoBackground({ devil }: { devil: React.RefObject<numb
   const current = useRef<string>('')
   const texRef = useRef<THREE.CanvasTexture | null>(null)
   const nextRef = useRef<() => void>(() => {})
-  const watch = useRef({ t: -1, at: 0, ok: false })
+  const retryRef = useRef<() => void>(() => {})
+  const watch = useRef({ t: -1, at: 0, ok: false, given: false })
   const { video, canvas, ctx } = useMemo(() => {
     const video = document.createElement('video')
     video.muted = true
@@ -79,25 +81,45 @@ export default function VideoBackground({ devil }: { devil: React.RefObject<numb
       makeTexture()
     }
     let i = 0
-    const next = () => {
-      if (current.current !== bg.name) return
-      if (i >= bg.sources.length) {
-        hud.bgMissing = bg.name
-        const can = ['video/webm; codecs="vp9"', 'video/webm; codecs="vp8"', 'video/mp4; codecs="avc1.42E01E"']
-          .map((t) => `${t.split(';')[0]}/${t.split('"')[1]}=${video.canPlayType(t) || 'no'}`)
-          .join(' ')
-        bgLog(`${bg.name}: no source would play (${can}).${CODEC_FIX}`)
-        if (bg.name !== 'nebula') hud.bgName = 'nebula' // don't leave him on a black screen
-        return
-      }
-      const src = bg.sources[i++]
-      watch.current = { t: -1, at: performance.now(), ok: false }
+    let tries = 0 // attempts on the current source
+    const start = (src: string) => {
+      watch.current = { t: -1, at: performance.now(), ok: false, given: false }
+      // A fresh load, not just a new src: a pipeline that wedged at t=0 stays wedged otherwise.
+      video.removeAttribute('src')
+      video.load()
       video.src = src
       video.play().catch((e) => {
         if (e?.name !== 'NotSupportedError' && e?.name !== 'AbortError') bgLog(`${src}: play() refused: ${e}`) // (errors are logged by onerror)
       })
     }
+    const next = () => {
+      if (current.current !== bg.name) return
+      if (i >= bg.sources.length) {
+        watch.current.given = true // stop the watchdog re-reporting this every few seconds
+        const types = ['video/webm; codecs="vp9"', 'video/webm; codecs="vp8"', 'video/mp4; codecs="avc1.42E01E"']
+        const can = types.map((t) => `${t.split(';')[0]}/${t.split('"')[1]}=${video.canPlayType(t) || 'no'}`).join(' ')
+        // Only blame missing codecs when the webview says it lacks them. With every format
+        // reporting "probably", the packages are there and telling him to install them is wrong.
+        const noCodec = types.some((t) => !video.canPlayType(t))
+        hud.bgMissing = noCodec ? bg.name : null
+        bgLog(`${bg.name}: no source would play (${can}).${noCodec ? CODEC_FIX : ' Codecs are present; the clip stalled. Ctrl+B tries again.'}`)
+        if (bg.name !== 'nebula') hud.bgName = 'nebula' // don't leave him on a black screen
+        return
+      }
+      tries = 1
+      start(bg.sources[i++])
+    }
+    // A stall is often transient (the pipeline wedges once, then plays on a fresh load), so give
+    // the same file a couple more goes before moving on. Nebula has only one file to move on to.
+    const retry = () => {
+      const src = bg.sources[i - 1]
+      if (current.current !== bg.name || !src || tries >= STALL_TRIES) return next()
+      tries++
+      bgLog(`${src.split('/').pop()}: reloading (attempt ${tries} of ${STALL_TRIES})`)
+      start(src)
+    }
     nextRef.current = next
+    retryRef.current = retry
     video.onerror = () => {
       const e = video.error
       bgLog(`${video.currentSrc || video.src}: error ${e?.code ?? '?'} ${e?.message ?? ''} — trying the next file`)
@@ -144,7 +166,7 @@ export default function VideoBackground({ devil }: { devil: React.RefObject<numb
     }
     if (hud.bg && video.paused && !switching) video.play().catch(() => {})
     // Watchdog: a video that never starts or freezes moves on to the next file.
-    if (hud.bg && !switching && !video.paused) {
+    if (hud.bg && !switching && !video.paused && !watch.current.given) {
       const now = performance.now()
       const w8 = watch.current
       if (video.currentTime !== w8.t) {
@@ -173,9 +195,9 @@ export default function VideoBackground({ devil }: { devil: React.RefObject<numb
           }
         } else {
           bgLog(
-            `${video.currentSrc.split('/').pop() || '?'} stuck (readyState ${video.readyState}, network ${video.networkState}, t=${video.currentTime.toFixed(2)}) — trying the next file`,
+            `${video.currentSrc.split('/').pop() || '?'} stuck (readyState ${video.readyState}, network ${video.networkState}, t=${video.currentTime.toFixed(2)})`,
           )
-          nextRef.current()
+          retryRef.current()
         }
       }
     }

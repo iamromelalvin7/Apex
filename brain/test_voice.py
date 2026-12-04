@@ -135,6 +135,32 @@ def test_voice_loop_hello_turn(no_wake):
     assert max(voice_levels) > 0.3 and voice_levels[-1] == 0.0
 
 
+def test_saturated_mic_is_reported():
+    """A mic so hot the empty room clips can never clear the speech threshold: say so."""
+    events = []
+
+    async def emit(t, p):
+        events.append((t, p))
+
+    async def nothing(*a):
+        return ""
+
+    roar = [(rng.normal(0, 13000, FRAME)).clip(-32768, 32767).astype(np.int16) for _ in range(40)]
+
+    async def go(frames):
+        events.clear()
+        loop = VoiceLoop(emit, FakeMic(frames), FakeSpeaker(), nothing, None, nothing)
+        task = asyncio.create_task(loop.run())
+        for _ in range(100):
+            await asyncio.sleep(0)
+        task.cancel()
+        return [p for t, p in events if t == "voice.state" and p["state"] == "error"]
+
+    errors = asyncio.run(go(roar))
+    assert errors and "volume too high" in errors[0]["detail"]
+    assert asyncio.run(go(silence(40))) == []
+
+
 def test_elevenlabs_requests():
     seen = {}
 

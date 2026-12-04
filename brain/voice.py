@@ -58,6 +58,9 @@ BARGE_COUPLING_MAX = 1.5  # was 3.0, which could pin the gate at 1.58 - unreacha
 # cannot be cleared by a human being and the feature is dead. Scales with BARGE_SENSITIVITY so
 # raising that for loud speakers still lifts the ceiling with it.
 BARGE_CEILING = float(os.environ.get("BOOGEYMAN_BARGE_CEILING", "0.18"))
+# Room noise above this puts the speech threshold (3x noise) past anything a voice reaches
+# into a laptop mic (~0.10, ~0.20 raised). See VoiceLoop.check_gain.
+NOISE_TOO_LOUD = 0.15
 CHARS_PER_SEC = 14.0  # rough speaking rate, to find where he stopped
 
 PAUSE = re.compile(r"^\W*(pause|stop|wait|hold\s*on|hold\s*up|shh+|quiet|be\s*quiet|shut\s*up|one\s*sec(ond)?|enough|ok(ay)?\s*stop)\b", re.I)
@@ -153,7 +156,10 @@ class VoiceLoop:
                 await self.emit("voice.level", {"source": "mic", "level": boost(rms(frame))})
                 await self.emit("voice.spectrum", {"source": "mic", "bands": spectrum(frame, MIC_RATE)})
             was = self.seg.speaking
+            calibrating = self.seg.seen < self.seg.calibrate_frames
             utterance = self.seg.feed(frame)
+            if calibrating and self.seg.seen >= self.seg.calibrate_frames:
+                await self.check_gain()
             if self.seg.speaking and not was:
                 await self.state("hearing")
             if utterance is not None:
@@ -166,6 +172,25 @@ class VoiceLoop:
                 self.barged = False
                 if not self.busy.locked():
                     await self.state("listening")  # too short, discarded
+
+    async def check_gain(self) -> None:
+        """A mic turned up so far that the empty room clips is deaf, not sensitive.
+
+        The speech threshold is 3x the room noise, so once the room alone reads above ~0.33
+        nothing a person can do will clear it, and he sits there listening to nothing. Seen on
+        a laptop whose input was at 100% over a -42 dB base: the room read 0.41 rms. At 25% it
+        read 0.004. Turning it down is the user's call, so say so instead of failing quietly.
+        """
+        noise = self.seg.noise
+        if noise < NOISE_TOO_LOUD:
+            return
+        log.warning(
+            "mic: the room alone reads %.2f rms (normal is under 0.02); its input volume is far too high "
+            "and he cannot hear speech over it. Lower it in Sound settings > Input, or: "
+            "pactl set-source-volume @DEFAULT_SOURCE@ 25%%",
+            noise,
+        )
+        await self.state("error", detail="mic input volume too high: lower it in Sound settings")
 
     async def watch_barge(self, frame: np.ndarray) -> None:
         """While he speaks: is that you talking over him, or just his own voice coming back?"""

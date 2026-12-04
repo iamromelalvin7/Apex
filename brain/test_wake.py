@@ -123,3 +123,26 @@ def test_an_instruction_still_is_not_a_reason_to_talk():
 def test_being_woken_does_not_require_an_instruction():
     woken, rest = wake.gate("kay how far")
     assert woken is True and wake.acts(rest) is False
+
+
+# ── how Whisper actually heard "kay" in the boss's voice ──
+@pytest.mark.parametrize("text,rest", [
+    ("Hello Key, open Spotify.", "open Spotify."),
+    ("Hey Kay, what time is it", "what time is it"),
+    ("Key, how far", "how far"),
+    ("Keith, play some music", "play some music"),
+    ("hey okay tell me a joke", "tell me a joke"),
+])
+def test_misheard_and_greeted_wake_words(text, rest):
+    assert wake.gate(text) == (True, rest)
+
+
+@pytest.mark.parametrize("text", ["Hey, Keith.", "Hey, Key.", "hello kay", "Hey Kay!"])
+def test_a_greeted_name_alone_is_a_summons(text):
+    """"Hey kay" is somebody calling him, unlike a bare "okay": he answers and waits."""
+    assert wake.gate(text) == (True, "")
+
+
+@pytest.mark.parametrize("text", ["hey there", "hello everyone", "keys are on the table"])
+def test_greetings_alone_still_do_not_wake_him(text):
+    assert wake.gate(text) == (False, text)

@@ -57,3 +57,20 @@ def test_ws_roundtrip():
 
         ws.send_json({"id": "5", "type": "nope", "payload": {}})
         assert recv_reply(ws, "5")["type"] == "error"
+
+
+def test_open_command_skips_the_model(monkeypatch):
+    """"Open Spotify" opens it straight away when it is installed, without a model call."""
+    import asyncio
+
+    import main
+
+    opened = []
+    monkeypatch.setattr(main.hands, "resolve_command", lambda n: ["/usr/bin/" + n.lower()] if n.lower() == "spotify" else (_ for _ in ()).throw(main.hands.Unsafe("no")))
+    monkeypatch.setattr(main.hands, "open_app", lambda n: opened.append(n) or f"Opened {n}.")
+    assert asyncio.run(main.open_command("Open Spotify.")) == "Opening Spotify."
+    assert asyncio.run(main.open_command("please launch the spotify app")) == "Opening spotify."
+    assert opened == ["Spotify", "spotify"]
+    # Not installed, or not the plain shape: left to the model.
+    assert asyncio.run(main.open_command("open my last email from Ama")) is None
+    assert asyncio.run(main.open_command("I was going to open spotify")) is None

@@ -117,6 +117,36 @@ async def set_devil(on: bool) -> None:
     log.info("devil mode %s", "on" if on else "off")
 
 
+# "Open Spotify" needs no model: going through one cost ~3s to decide and ~4s more to word a
+# reply that, unaddressed, nobody even hears. Only the plain shape is taken, and only when the
+# name resolves to something actually installed; anything else ("open my last email") falls
+# through to the model exactly as before.
+OPEN_CMD = re.compile(
+    r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start)\s+(?:up\s+)?(?:the\s+|my\s+)?"
+    r"([\w][\w .+-]{0,30}?)(?:\s+app)?(?:\s+(?:for\s+me|please))?[\s.!?]*$",
+    re.I,
+)
+
+
+async def open_command(text: str) -> str | None:
+    m = OPEN_CMD.match(text.strip())
+    if not m:
+        return None
+    name = m.group(1).strip()
+    try:
+        argv = await asyncio.to_thread(hands.resolve_command, name)
+    except hands.Unsafe:
+        return None
+    if hands.WINDOWS and argv == [name]:
+        return None  # Windows' last-resort guess, not a real find: let the model handle it
+    try:
+        await asyncio.to_thread(hands.open_app, name)
+    except hands.Unsafe:
+        return None
+    log.info("command: %r -> open %s", text, name)
+    return f"Opening {name}."
+
+
 RESEARCH_CMD = re.compile(r"^(?:please\s+)?(?:research|look\s+up|search\s+(?:for|the\s+web\s+for)|find\s+out\s+(?:about)?|google)\s+(.+)", re.I)
 
 
@@ -193,6 +223,9 @@ async def think(text: str) -> str:
         state["action"] = await ui_action(action)
         log.info("command: %r -> %s", text, action or "reply")
         return out
+    said = await open_command(text)
+    if said is not None:
+        return said
     m = RESEARCH_CMD.match(text.strip())
     if m:  # "research X" goes straight to the agent: faster, and works without tool-calling
         await hub.emit("voice.state", {"state": "thinking"})
@@ -221,6 +254,10 @@ async def think_stream(text: str) -> AsyncIterator[str]:
         state["action"] = await ui_action(action)
         log.info("command: %r -> %s", text, action or "reply")
         yield out
+        return
+    said = await open_command(text)
+    if said is not None:
+        yield said
         return
     m = RESEARCH_CMD.match(text.strip())
     if m:

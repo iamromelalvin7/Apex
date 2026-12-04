@@ -61,6 +61,7 @@ BARGE_CEILING = float(os.environ.get("BOOGEYMAN_BARGE_CEILING", "0.18"))
 # Room noise above this puts the speech threshold (3x noise) past anything a voice reaches
 # into a laptop mic (~0.10, ~0.20 raised). See VoiceLoop.check_gain.
 NOISE_TOO_LOUD = 0.15
+SUMMONED = "Yes, boss?"  # the answer to a bare "hey kay"
 CHARS_PER_SEC = 14.0  # rough speaking rate, to find where he stopped
 
 PAUSE = re.compile(r"^\W*(pause|stop|wait|hold\s*on|hold\s*up|shh+|quiet|be\s*quiet|shut\s*up|one\s*sec(ond)?|enough|ok(ay)?\s*stop)\b", re.I)
@@ -240,6 +241,12 @@ class VoiceLoop:
                 text, speak = self.addressed(text)
                 if text is None:
                     return  # not for him: before self.unsaid, so overheard talk can't wipe it
+                if not text:
+                    await self.emit("voice.reply", {"text": SUMMONED})
+                    await self.say(SUMMONED, locked=True)
+                    # The window starts once he has finished asking, not while he was talking.
+                    self.awake_until = time.monotonic() + wake.SUMMON_SECONDS
+                    return
                 self.unsaid = None
                 await self.respond(text, locked=True, speak=speak)
             except Exception as e:  # keep listening whatever happens
@@ -262,6 +269,10 @@ class VoiceLoop:
         if not wake.ON:
             return text, True
         woken, rest = wake.gate(text)
+        if woken and not rest:
+            # "Hey kay" and nothing else: he answers and keeps listening for what comes next.
+            self.awake_until = time.monotonic() + wake.SUMMON_SECONDS
+            return "", True
         if woken:
             self.awake_until = time.monotonic() + wake.FOLLOWUP
             return rest, True

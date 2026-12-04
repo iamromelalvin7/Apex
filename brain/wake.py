@@ -31,7 +31,13 @@ import re
 # "kay" is what the boss actually says; the rest are what speech-to-text turns it into. Whisper
 # hears a clipped "kay" as "Okay" or "OK" about as often as it gets it right, so they all count.
 # Narrow this to just "kay" if the room says "okay" a lot - it is a comma-separated list.
-WORDS = [w.strip() for w in os.environ.get("BOOGEYMAN_WAKE", "kay,okay,ok,k").split(",") if w.strip()]
+# "key", "keith", "kai" and "cay" are what Whisper made of a clipped "kay" in the boss's own
+# voice ("Hey, Keith." / "Hello Key, open Spotify." / "Hey, Key."), each one a summons he ignored.
+WORDS = [
+    w.strip()
+    for w in os.environ.get("BOOGEYMAN_WAKE", "kay,okay,ok,k,key,keith,kai,kei,cay").split(",")
+    if w.strip()
+]
 ON = os.environ.get("BOOGEYMAN_WAKE_WORD", "1").lower() not in ("0", "off", "false", "no")
 # Seconds after a spoken answer during which he keeps replying without being woken again, so a
 # real back-and-forth doesn't need the word every time. 0 (the default) means every sentence
@@ -40,10 +46,15 @@ FOLLOWUP = float(os.environ.get("BOOGEYMAN_WAKE_FOLLOWUP", "0"))
 
 # Leading punctuation is allowed because speech-to-text likes to open with one, and the
 # trailing class eats the comma in "Kay, open Spotify".
+# People call a name with a greeting in front of it: "hey kay", "hello kay". The greeting is
+# optional, and remembered, because "hey kay" on its own is a real summons where "okay" is not.
+GREET = r"(?P<greet>(?:hey|hi|hello|yo|oya|ay)[\s,.!]+)?"
 WAKE = re.compile(
-    r"^[\s\"'(\[-]*(?:" + "|".join(re.escape(w) for w in WORDS) + r")\b[\s,.:;!?\"')\]-]*",
+    r"^[\s\"'(\[-]*" + GREET + r"(?:" + "|".join(re.escape(w) for w in WORDS) + r")\b[\s,.:;!?\"')\]-]*",
     re.I,
 )
+# How long after a bare "hey kay" he takes the next sentence as meant for him.
+SUMMON_SECONDS = 10.0
 
 # An instruction looks like an instruction: it starts with a verb. Anchored on purpose - see
 # the note up top about why that anchor is doing the real work.
@@ -86,8 +97,10 @@ def gate(text: str) -> tuple[bool, str]:
     if not m:
         return False, text
     rest = text[m.end() :].strip()
-    # A bare "okay" is a noise, not a summons.
-    return (True, rest) if rest else (False, "")
+    if rest:
+        return True, rest
+    # A bare "okay" is a noise, not a summons. "Hey kay" is a summons: (True, "").
+    return (True, "") if m.group("greet") else (False, "")
 
 
 def acts(text: str) -> bool:

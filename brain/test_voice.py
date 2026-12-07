@@ -901,3 +901,61 @@ def test_his_own_loud_echo_does_not_cut_him_off():
     shout = (np.sin(np.arange(FRAME) * 0.3) * 0.3 * 32768 * 1.414).clip(-32768, 32767).astype(np.int16)
     asyncio.run(feed(shout, 10))
     assert loop.interrupt.is_set()
+
+
+# ── false barge-ins: his own echo must not leave him silent ──
+def _resume_loop():
+    loop = VoiceLoop(lambda *a, **k: asyncio.sleep(0), None, None, None, None, lambda t: asyncio.sleep(0, "x"))
+    said = []
+
+    async def say(text, locked=False):
+        said.append(text)
+
+    loop.say = say
+    loop.spoken = "let is block-scoped, boss. A let variable only exists inside the braces it is declared in."
+    loop.unsaid = "A let variable only exists inside the braces it is declared in."
+    return loop, said
+
+
+def _hear(loop, text, from_barge=True):
+    async def transcribe(_):
+        return text
+
+    loop.transcribe = transcribe
+    asyncio.run(loop.handle_utterance(np.zeros(1600, dtype=np.int16), from_barge=from_barge))
+
+
+def test_his_own_echo_is_recognised():
+    loop, _ = _resume_loop()
+    assert loop.is_echo("block-scoped, boss")
+    assert not loop.is_echo("wait, what about var then")
+
+
+def test_echo_barge_in_carries_on(monkeypatch):
+    loop, said = _resume_loop()
+    _hear(loop, "block scoped boss")
+    assert said == ["A let variable only exists inside the braces it is declared in."]
+    assert loop.unsaid is None
+
+
+def test_noise_barge_in_carries_on():
+    loop, said = _resume_loop()
+    _hear(loop, "")
+    assert said and loop.unsaid is None
+
+
+def test_overheard_talk_during_a_barge_in_carries_on(monkeypatch):
+    monkeypatch.setattr(wake, "ON", True)
+    loop, said = _resume_loop()
+    _hear(loop, "I am the king of the world.")
+    assert said, "speech that wasn't for him shouldn't leave him silent mid-answer"
+
+
+def test_a_real_pause_still_stops_him():
+    loop, said = _resume_loop()
+    _hear(loop, "wait")
+    assert said == [] and loop.unsaid, "the boss said wait: stay quiet, keep the rest for 'continue'"
+
+
+def test_the_echo_window_covers_speaker_lag():
+    assert vc.ECHO_BLOCKS * vc.CHUNK / 24000 >= 0.5

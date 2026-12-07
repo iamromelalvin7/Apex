@@ -76,6 +76,16 @@ PHANTOM = re.compile(
 )
 SUMMONED = "Yes, boss?"  # the answer to a bare "hey kay"
 CHARS_PER_SEC = 14.0  # rough speaking rate, to find where he stopped
+# How much of his own playback the barge-in gate remembers, in ~43 ms blocks. The speaker is
+# behind the code: a block is "played" when it is handed to the output buffer, and reaches the
+# room 100-300 ms later. With only 5 blocks (215 ms) remembered, the gap between two words
+# dropped the reference to nothing while the echo of the last word was still arriving, the gate
+# fell to its floor (0.048 in the log) and he cut himself off mid-sentence. 16 blocks is ~0.7 s.
+ECHO_BLOCKS = 16
+# A barge-in whose words are mostly words he was saying himself is his own voice coming back,
+# not the boss. Seen in the log: an "interruption" transcribed as "To boss." - the end of his
+# own sentence. Above this share of words in common, he carries on where he stopped.
+ECHO_OVERLAP = 0.6
 
 PAUSE = re.compile(r"^\W*(pause|stop|wait|hold\s*on|hold\s*up|shh+|quiet|be\s*quiet|shut\s*up|one\s*sec(ond)?|enough|ok(ay)?\s*stop)\b", re.I)
 CONTINUE = re.compile(r"\b(continue|go\s*on|carry\s*on|keep\s*going|resume|as\s*you\s*were\s*saying|where\s*were\s*we|finish\s*(what\s*you\s*were\s*saying|that))\b", re.I)
@@ -130,11 +140,13 @@ class VoiceLoop:
         self.barged = False  # you interrupted; capturing what you say
         self.interrupt = asyncio.Event()
         self.recent: deque[np.ndarray] = deque(maxlen=14)  # ~400 ms of mic while he talks
-        self.play_levels: deque[float] = deque(maxlen=5)  # what he just played (echo reference)
+        self.play_levels: deque[float] = deque(maxlen=ECHO_BLOCKS)  # what he just played (echo reference)
         self.coupling = BARGE_COUPLING0  # learned: how loud his own voice comes back
         self.play_started = 0.0  # when the first audio of this reply went out
         self.barge_n = 0
         self.unsaid: str | None = None  # the rest of a reply you cut off
+        self.spoken = ""  # the whole of the reply that was cut off, to recognise its echo
+        self.barge_pending = False  # a barge-in fired and its words haven't been judged yet
         # False while a cut-off is somebody else's doing rather than yours - study mode moving
         # on to the next question, say. "Continue" should not resurrect an answer to a question
         # that has already left the screen.
@@ -179,13 +191,21 @@ class VoiceLoop:
                 await self.state("hearing")
             if utterance is not None:
                 self.barged = False
-                task = asyncio.create_task(self.handle_utterance(utterance))
+                from_barge, self.barge_pending = self.barge_pending, False
+                task = asyncio.create_task(self.handle_utterance(utterance, from_barge=from_barge))
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
                 await asyncio.sleep(0)  # let the turn take the lock before the next frame
             elif was and not self.seg.speaking:
                 self.barged = False
-                if not self.busy.locked():
+                if self.barge_pending:
+                    # The "interruption" was too short to be words: a bump, a cough, his own echo.
+                    # Don't leave him silent halfway through an answer over it.
+                    self.barge_pending = False
+                    task = asyncio.create_task(self.resume("too short to be speech"))
+                    self.tasks.add(task)
+                    task.add_done_callback(self.tasks.discard)
+                elif not self.busy.locked():
                     await self.state("listening")  # too short, discarded
 
     async def check_gain(self) -> None:
@@ -243,6 +263,7 @@ class VoiceLoop:
             log.info("barge-in: you talked over him (mic %.3f > %.3f)", level, gate)
             self.barge_n = 0
             self.barged = True
+            self.barge_pending = True
             self.interrupt.set()
             # Start capturing with what you've already said.
             self.seg.reset()
@@ -251,12 +272,34 @@ class VoiceLoop:
             self.recent.clear()
             await self.state("hearing")
 
-    async def handle_utterance(self, pcm: np.ndarray) -> None:
+    async def resume(self, why: str) -> None:
+        """Carry on with a reply that a false barge-in cut short."""
+        async with self.busy:
+            await self._resume(why)
+
+    async def _resume(self, why: str) -> None:
+        if not self.unsaid:
+            return
+        rest, self.unsaid = self.unsaid, None
+        log.info("barge-in was not the boss (%s); carrying on", why)
+        await self.say(rest, locked=True)
+
+    def is_echo(self, text: str) -> bool:
+        """Are these words mostly his own, coming back through the mic?"""
+        heard = re.findall(r"[a-z0-9']+", text.lower())
+        if not heard or len(heard) > 12 or not self.spoken:
+            return False
+        own = set(re.findall(r"[a-z0-9']+", self.spoken.lower()))
+        return sum(w in own for w in heard) / len(heard) >= ECHO_OVERLAP
+
+    async def handle_utterance(self, pcm: np.ndarray, from_barge: bool = False) -> None:
         async with self.busy:
             try:
                 await self.state("transcribing")
                 text = (await self.transcribe(to_wav(pcm))).strip()  # type: ignore[misc]
                 if len(text) < 2 or text.startswith("(") or PHANTOM.search(text):
+                    if from_barge:
+                        await self._resume("no words in it")
                     return  # noise, not words
                 log.info("heard: %r", text)
                 await self.emit("voice.transcript", {"text": text})
@@ -268,8 +311,13 @@ class VoiceLoop:
                     await self.emit("voice.reply", {"text": rest})
                     await self.say(rest, locked=True)
                     return
+                if from_barge and self.is_echo(text):
+                    await self._resume(f"heard his own words: {text[:40]!r}")
+                    return
                 text, speak = self.addressed(text)
                 if text is None:
+                    if from_barge:  # someone else talking, or a video: it wasn't for him, so carry on
+                        await self._resume("it wasn't for him")
                     return  # not for him: before self.unsaid, so overheard talk can't wipe it
                 if not text:
                     await self.emit("voice.reply", {"text": SUMMONED})
@@ -373,6 +421,7 @@ class VoiceLoop:
             log.info("reply (cut short): %r", out[:160])
             await self.emit("voice.reply", {"text": out})
         if self.interrupt.is_set() and self.keep_unsaid:
+            self.spoken = out
             self.unsaid = rest_of(out, played / self.tts_rate)
             log.info("interrupted after %.1fs; %d chars unsaid", played / self.tts_rate, len(self.unsaid or ""))
         return out
@@ -398,6 +447,7 @@ class VoiceLoop:
             return
         played = await self._speak(self.tts(text))
         if self.interrupt.is_set() and self.keep_unsaid:
+            self.spoken = text
             self.unsaid = rest_of(text, played / self.tts_rate)
             log.info("interrupted after %.1fs; %d chars unsaid", played / self.tts_rate, len(self.unsaid or ""))
 

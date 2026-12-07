@@ -499,8 +499,11 @@ def test_groq_all_limited_says_how_long():
     assert "2 minutes" in out
 
 
-def test_barge_in_pause_and_continue(no_wake):
+def test_barge_in_pause_and_continue(no_wake, monkeypatch):
+    import voice
     from voice import rest_of
+
+    monkeypatch.setattr(voice, "BARGE_GRACE", 0.0)  # this test's whole timeline is under a second
 
     events = []
     heard = iter(["Tell me a long story.", "Pause.", "Continue."])
@@ -867,4 +870,34 @@ def test_no_barge_in_before_any_audio_plays():
     assert not loop.interrupt.is_set()
     loop.play_levels.append(0.01)  # now he is audibly talking, quietly
     asyncio.run(go())
+    assert loop.interrupt.is_set()
+
+
+def test_his_own_loud_echo_does_not_cut_him_off():
+    """A loud voice comes back through the mic louder than the starting guess. Seen in the log
+    as "interrupted after 0.2s" on nearly every reply. The opening of a reply learns the echo
+    instead; after that, the same echo passes and a voice clearly over it still interrupts."""
+    import time
+
+    async def emit(t, p):
+        pass
+
+    loop = VoiceLoop(emit, None, None, None, None, None)
+    loop.speaking = True
+    play = 0.19  # ElevenLabs' level
+    echo = (np.sin(np.arange(FRAME) * 0.2) * 0.12 * 32768 * 1.414).astype(np.int16)  # ~0.12 rms back
+
+    async def feed(frame, n):
+        for _ in range(n):
+            loop.play_levels.append(play)
+            await loop.watch_barge(frame)
+
+    loop.play_started = time.monotonic()  # the reply has just started
+    asyncio.run(feed(echo, 20))
+    assert not loop.interrupt.is_set()
+    loop.play_started = time.monotonic() - 5  # well into the reply
+    asyncio.run(feed(echo, 30))
+    assert not loop.interrupt.is_set(), f"his own echo cut him off (coupling {loop.coupling:.2f})"
+    shout = (np.sin(np.arange(FRAME) * 0.3) * 0.3 * 32768 * 1.414).clip(-32768, 32767).astype(np.int16)
+    asyncio.run(feed(shout, 10))
     assert loop.interrupt.is_set()

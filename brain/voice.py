@@ -44,6 +44,10 @@ BARGE_IN = os.environ.get("BOOGEYMAN_BARGE_IN", "1").lower() not in ("0", "off",
 # Higher = you must talk louder to interrupt him. Raise it if he cuts himself off on loud speakers.
 BARGE_SENSITIVITY = float(os.environ.get("BOOGEYMAN_BARGE_LEVEL", "1.0"))
 BARGE_FRAMES = 6  # ~180 ms of you talking over him
+# The first stretch of every reply, in seconds, during which he only learns his own echo and
+# can't be interrupted. Long enough for the learner to settle; short enough that talking over
+# him still works almost at once.
+BARGE_GRACE = float(os.environ.get("BOOGEYMAN_BARGE_GRACE", "0.7"))
 # How much of his own voice is assumed to come back through the mic before anything is known.
 # This starts low on purpose. The two ways of being wrong are not symmetric: too sensitive and
 # he clips himself, which you hear immediately and the learner below corrects within a second;
@@ -128,6 +132,7 @@ class VoiceLoop:
         self.recent: deque[np.ndarray] = deque(maxlen=14)  # ~400 ms of mic while he talks
         self.play_levels: deque[float] = deque(maxlen=5)  # what he just played (echo reference)
         self.coupling = BARGE_COUPLING0  # learned: how loud his own voice comes back
+        self.play_started = 0.0  # when the first audio of this reply went out
         self.barge_n = 0
         self.unsaid: str | None = None  # the rest of a reply you cut off
         # False while a cut-off is somebody else's doing rather than yours - study mode moving
@@ -213,6 +218,16 @@ class VoiceLoop:
             return
         level = rms(frame)
         play = max(self.play_levels, default=0.0)
+        if self.play_started and time.monotonic() - self.play_started < BARGE_GRACE:
+            # The opening of every reply is spent listening to himself. The learner below only
+            # ever sees frames that stayed under the gate, so an echo louder than the starting
+            # guess was never learned at all: a loud voice (ElevenLabs, 0.19 rms) came back over
+            # the gate and he cut himself off 0.2s into every answer. Here every frame is his own
+            # voice, so learn from all of them, quickly. What he learns carries to the next reply.
+            if play > 0.01:
+                self.coupling = min(BARGE_COUPLING_MAX, self.coupling * 0.8 + (level / play) * 0.2)
+            self.barge_n = 0
+            return
         gate = max(self.seg.threshold * 4.0, self.coupling * play * BARGE_MULT, 0.02)
         gate = min(gate, BARGE_CEILING) * BARGE_SENSITIVITY
         if level > gate:
@@ -397,6 +412,7 @@ class VoiceLoop:
         self.play_levels.clear()
         self.recent.clear()
         self.barge_n = 0
+        self.play_started = 0.0
         self.speaking = True
         played = 0
         buf = b""
@@ -427,6 +443,8 @@ class VoiceLoop:
         return played
 
     async def play_block(self, pcm: np.ndarray) -> None:
+        if not self.play_started:
+            self.play_started = time.monotonic()
         self.play_levels.append(rms(pcm))
         await self.emit("voice.level", {"source": "voice", "level": boost(rms(pcm))})
         await self.emit("voice.spectrum", {"source": "voice", "bands": spectrum(pcm, self.tts_rate)})

@@ -28,6 +28,7 @@ import config
 import eyes
 import hands
 import messaging
+import terminal
 import wake
 from control import STOP as CONTROL_STOP
 from control import Control
@@ -211,6 +212,7 @@ async def study_command(text: str) -> str | None:
 
 async def think(text: str) -> str:
     """Built-in commands first (instant, offline), then the LLM."""
+    terminal.new_turn()
     said = control_command(text)
     if said is not None:
         return said
@@ -240,6 +242,7 @@ async def think_stream(text: str) -> AsyncIterator[str]:
     The first two tiers answer instantly and have nothing to stream, so they yield once. Only
     the LLM tier benefits, which is also the only one that was ever slow.
     """
+    terminal.new_turn()
     said = control_command(text)
     if said is not None:
         yield said
@@ -347,6 +350,37 @@ async def tool_type_text(args: dict[str, Any]) -> str:
     return await _hands(
         hands.type_text, str(args.get("text", "")), bool(args.get("confirmed", False)), bool(args.get("press_enter", False))
     )
+
+
+async def tool_run_command(args: dict[str, Any]) -> str:
+    try:
+        return await asyncio.to_thread(terminal.run_command, str(args.get("command", "")), bool(args.get("confirmed", False)))
+    except terminal.Refused as e:
+        return f"Refused: {e}"
+
+
+replier.add_tool(
+    {
+        "name": "run_command",
+        "description": "Run a shell command in a terminal on the boss's Linux machine (bash, in his home "
+        "folder) and get its output back. You CAN do this. Use it for 'check my disk space', 'what's my "
+        "IP', 'install X with pip', 'update the repo', 'run the tests', and to find out why something "
+        "failed. Read-only commands (ls, df, git status, apt search...) run at once. Anything that changes "
+        "things comes back 'Not run yet' with a question: ask it, then STOP and wait; only call again "
+        "with confirmed=true after he says yes in his next sentence. Never use sudo: you don't have his "
+        "password. When it needs sudo, tell him the exact command to run himself. After running, tell "
+        "him the result in one or two plain sentences; don't read raw output aloud.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The exact shell command."},
+                "confirmed": {"type": "boolean", "description": "true only after he said yes to this command."},
+            },
+            "required": ["command"],
+        },
+    },
+    tool_run_command,
+)
 
 
 async def tool_focused_window(args: dict[str, Any]) -> str:

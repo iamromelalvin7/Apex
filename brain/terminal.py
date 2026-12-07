@@ -53,7 +53,7 @@ def new_turn() -> None:
 READ_ONLY = {
     "ls", "pwd", "whoami", "id", "uname", "hostname", "uptime", "date", "cal", "df", "du", "free",
     "lsblk", "lscpu", "lsusb", "lspci", "nproc", "ps", "pgrep", "which", "whereis", "type", "file",
-    "stat", "wc", "head", "tail", "cat", "less", "tree", "echo", "env", "printenv", "ip", "ifconfig",
+    "stat", "wc", "head", "tail", "cat", "tree", "echo", "ip", "ifconfig",
     "ping", "nslookup", "dig", "host", "sensors", "nvidia-smi", "lsb_release", "neofetch", "fastfetch",
     "python3", "python", "node", "npm", "pip", "pip3", "git", "apt", "apt-cache", "dpkg", "snap",
     "flatpak", "systemctl", "journalctl", "pactl", "xrandr", "find", "grep", "locate",
@@ -80,6 +80,8 @@ READ_ONLY_SUB = {
 }
 # Chaining, redirection and substitution turn a harmless first word into anything at all.
 SHELL_SPECIAL = re.compile(r"[;&|<>`$]|\$\(|\n")
+# Looking at these still needs a yes: their contents would go to the model provider.
+SECRETS = re.compile(r"\.ssh|\.gnupg|\.env\b|id_rsa|id_ed25519|shadow|\.netrc|\.aws|credentials|\.password-store|keyring", re.I)
 FIND_WRITES = re.compile(r"(^|\s)-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)\b")
 
 # Never, confirmed or not.
@@ -96,7 +98,7 @@ DESTRUCTIVE = re.compile(
 
 
 def is_read_only(command: str) -> bool:
-    if SHELL_SPECIAL.search(command):
+    if SHELL_SPECIAL.search(command) or SECRETS.search(command):
         return False
     try:
         words = shlex.split(command)
@@ -131,6 +133,17 @@ def check(command: str) -> str:
     return cmd
 
 
+# The brain's own environment carries every API key from .env. A command he runs must never
+# inherit them: "printenv", or any script that phones home, would hand them over.
+SECRET_VAR = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|^EMAIL_|^SMTP_", re.I)
+
+
+def clean_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not SECRET_VAR.search(k)}
+    env.update({"DEBIAN_FRONTEND": "noninteractive", "GIT_TERMINAL_PROMPT": "0", "PAGER": "cat", "GIT_PAGER": "cat"})
+    return env
+
+
 def _run(cmd: str) -> str:
     log.info("terminal: running %r", cmd)
     t0 = time.monotonic()
@@ -142,7 +155,7 @@ def _run(cmd: str) -> str:
             capture_output=True,
             text=True,
             timeout=TIMEOUT,
-            env={**os.environ, "DEBIAN_FRONTEND": "noninteractive", "GIT_TERMINAL_PROMPT": "0", "PAGER": "cat"},
+            env=clean_env(),
         )
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or "") if isinstance(e.stdout, str) else ""

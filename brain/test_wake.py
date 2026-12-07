@@ -146,3 +146,18 @@ def test_a_greeted_name_alone_is_a_summons(text):
 @pytest.mark.parametrize("text", ["hey there", "hello everyone", "keys are on the table"])
 def test_greetings_alone_still_do_not_wake_him(text):
     assert wake.gate(text) == (False, text)
+
+
+@pytest.mark.parametrize("text,rest", [
+    ("Yes, ok, check it and confirm for me.", "check it and confirm for me."),
+    ("So okay, install one of them for me.", "install one of them for me."),
+    ("Yeah kay, go ahead", "go ahead"),
+])
+def test_a_filler_before_the_wake_word(text, rest):
+    """Seen in the log, each of these was dropped as "not for me"."""
+    assert wake.gate(text) == (True, rest)
+
+
+@pytest.mark.parametrize("text", ["So I typed the password and it's telling me it's", "yeah that was okay"])
+def test_a_filler_alone_does_not_wake_him(text):
+    assert wake.gate(text)[0] is False

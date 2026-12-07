@@ -49,12 +49,18 @@ FOLLOWUP = float(os.environ.get("BOOGEYMAN_WAKE_FOLLOWUP", "0"))
 # People call a name with a greeting in front of it: "hey kay", "hello kay". The greeting is
 # optional, and remembered, because "hey kay" on its own is a real summons where "okay" is not.
 GREET = r"(?P<greet>(?:hey|hi|hello|yo|oya|ay)[\s,.!]+)?"
+# Words people put in front of a name without thinking: "Yes, ok, check it", "So okay, install
+# it". Each of those was dropped as not meant for him. Only these, and only right before the
+# wake word, so "so I typed the password" still isn't a summons.
+FILLER = r"(?:(?:yes|yeah|yea|so|but|and|oh|now|alright|right|okay\s+so)[\s,.!]+)?"
 WAKE = re.compile(
-    r"^[\s\"'(\[-]*" + GREET + r"(?:" + "|".join(re.escape(w) for w in WORDS) + r")\b[\s,.:;!?\"')\]-]*",
+    r"^[\s\"'(\[-]*" + FILLER + GREET + r"(?:" + "|".join(re.escape(w) for w in WORDS) + r")\b[\s,.:;!?\"')\]-]*",
     re.I,
 )
 # How long after a bare "hey kay" he takes the next sentence as meant for him.
 SUMMON_SECONDS = 10.0
+# How long after he asks a question he takes the answer without being woken again.
+QUESTION_SECONDS = float(os.environ.get("BOOGEYMAN_WAKE_QUESTION", "15"))
 
 # An instruction looks like an instruction: it starts with a verb. Anchored on purpose - see
 # the note up top about why that anchor is doing the real work.

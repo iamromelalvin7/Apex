@@ -61,6 +61,15 @@ BARGE_CEILING = float(os.environ.get("BOOGEYMAN_BARGE_CEILING", "0.18"))
 # Room noise above this puts the speech threshold (3x noise) past anything a voice reaches
 # into a laptop mic (~0.10, ~0.20 raised). See VoiceLoop.check_gain.
 NOISE_TOO_LOUD = 0.15
+# What Whisper writes when it is handed noise or a quiet room: lines from the subtitle files it
+# was trained on, not anything anybody said. Seen here as whole "utterances" from a video playing
+# nearby. Matched as the entire sentence, so a real "thank you" is never dropped.
+PHANTOM = re.compile(
+    r"^\W*(thank\s+you\s+(so\s+much\s+)?for\s+watching|thanks\s+for\s+watching|"
+    r"subtitles\s+by\s+the\s+amara\.org\s+community|please\s+subscribe|like\s+and\s+subscribe|"
+    r"(?P<w>\w+)(?:\W+(?P=w)\b){3,})\W*$",  # one word said four times or more: "The The The The"
+    re.I,
+)
 SUMMONED = "Yes, boss?"  # the answer to a bare "hey kay"
 CHARS_PER_SEC = 14.0  # rough speaking rate, to find where he stopped
 
@@ -196,6 +205,12 @@ class VoiceLoop:
     async def watch_barge(self, frame: np.ndarray) -> None:
         """While he speaks: is that you talking over him, or just his own voice coming back?"""
         self.recent.append(frame)
+        if not self.play_levels:
+            # He is "speaking" from the moment the reply starts, but the first audio can be a
+            # second or two behind while the brain writes. With nothing playing yet the gate sits
+            # on its floor, so the tail of the boss's own sentence or a video in the room cut him
+            # off at 0.0s and threw the whole reply away. Only a voice over his voice counts.
+            return
         level = rms(frame)
         play = max(self.play_levels, default=0.0)
         gate = max(self.seg.threshold * 4.0, self.coupling * play * BARGE_MULT, 0.02)
@@ -226,7 +241,7 @@ class VoiceLoop:
             try:
                 await self.state("transcribing")
                 text = (await self.transcribe(to_wav(pcm))).strip()  # type: ignore[misc]
-                if len(text) < 2 or text.startswith("("):
+                if len(text) < 2 or text.startswith("(") or PHANTOM.search(text):
                     return  # noise, not words
                 log.info("heard: %r", text)
                 await self.emit("voice.transcript", {"text": text})
@@ -248,7 +263,12 @@ class VoiceLoop:
                     self.awake_until = time.monotonic() + wake.SUMMON_SECONDS
                     return
                 self.unsaid = None
-                await self.respond(text, locked=True, speak=speak)
+                out = await self.respond(text, locked=True, speak=speak)
+                if speak and wake.ON and out.rstrip().endswith("?"):
+                    # He asked something ("Shall I type it?"). The answer is "yeah, go ahead",
+                    # which never has his name in it; without this he ignored replies to his
+                    # own questions. The window opens once he has finished asking.
+                    self.awake_until = max(self.awake_until, time.monotonic() + wake.QUESTION_SECONDS)
             except Exception as e:  # keep listening whatever happens
                 log.exception("voice turn failed")
                 await self.state("error", detail=str(e)[:160])

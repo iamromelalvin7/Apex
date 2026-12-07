@@ -839,3 +839,32 @@ def test_hush_on_a_silent_boogeyman_does_nothing():
     asyncio.run(loop.hush())
     assert not loop.interrupt.is_set()
     assert loop.unsaid == "something you cut off yourself", "threw away your own unfinished reply"
+
+
+def test_whisper_phantoms_are_dropped():
+    from voice import PHANTOM
+
+    for t in ["Thank you for watching!", "Subtitles by the Amara.org community", "The The The The The The"]:
+        assert PHANTOM.search(t), t
+    for t in ["Thank you", "thank you for watching my back today", "the end"]:
+        assert not PHANTOM.search(t), t
+
+
+def test_no_barge_in_before_any_audio_plays():
+    """While the brain is still writing, nothing is playing: noise then must not cut him off."""
+    async def emit(t, p):
+        pass
+
+    loop = VoiceLoop(emit, None, None, None, None, None)
+    loop.speaking = True
+    loud = (np.sin(np.arange(FRAME) * 0.2) * 9000).astype(np.int16)
+
+    async def go():
+        for _ in range(20):
+            await loop.watch_barge(loud)
+
+    asyncio.run(go())
+    assert not loop.interrupt.is_set()
+    loop.play_levels.append(0.01)  # now he is audibly talking, quietly
+    asyncio.run(go())
+    assert loop.interrupt.is_set()

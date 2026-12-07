@@ -80,6 +80,9 @@ GROQ_TTS_MODEL = os.environ.get("GROQ_TTS_MODEL", "canopylabs/orpheus-v1-english
 
 # Piper: the local voice. See PiperTTS for why 0.65 and why alan rather than a -high model.
 PIPER_VOICE = os.environ.get("PIPER_VOICE", "en_GB-alan-medium")
+# Piper comes out at about 0.18 rms against Edge's 0.086 on the same line: twice as loud, which
+# is twice the echo the barge-in watcher has to tell apart from the boss. Halved to match Edge.
+PIPER_GAIN = float(os.environ.get("PIPER_GAIN", "0.5"))
 PIPER_LENGTH = float(os.environ.get("PIPER_LENGTH", "0.65"))
 PIPER_DEVIL = float(os.environ.get("PIPER_DEVIL_LENGTH", "1.15"))  # devil mode: slower, heavier
 GROQ_TTS_VOICE = os.environ.get("GROQ_TTS_VOICE", "austin")
@@ -537,6 +540,8 @@ class PiperTTS:
         scale = self.length_scale * (PIPER_DEVIL if self.devil else 1.0)
         parts = [c.audio_int16_bytes for c in voice.synthesize(text, syn_config=SynthesisConfig(length_scale=scale))]
         pcm = np.frombuffer(b"".join(parts), dtype=np.int16)
+        if PIPER_GAIN != 1.0:
+            pcm = np.clip(pcm.astype(np.float32) * PIPER_GAIN, -32768, 32767).astype(np.int16)
         return resample(pcm, voice.config.sample_rate).tobytes()
 
     async def piece(self, text: str) -> bytes:

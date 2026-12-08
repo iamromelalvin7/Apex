@@ -48,8 +48,9 @@ GROQ_STT_MODEL = os.environ.get("GROQ_STT_MODEL", "whisper-large-v3")
 # uses is what keeps "Apex" from coming back as "a pecks" - fixes most of that for free.
 STT_PROMPT = os.environ.get(
     "GROQ_STT_PROMPT",
-    "Apex, hey Apex. Words you will hear: Apex, boss, sir, deep mode, deep work, devil mode, "
-    "work mode, study mode, personality, butler, operator, sidekick, research, Spotify, cedis.",
+    # His name only. A list of command words here gets echoed back on noise: background
+    # chatter once came back as "Apex, boss, sir, deep mode" and switched deep mode on.
+    "Hey Apex.",
 )
 
 # Override with EDGE_VOICE; `edge-tts --list-voices` shows all 300-odd.
@@ -230,6 +231,7 @@ class Pace:
     one in front of it has finished playing.
     """
 
+    # Not smaller: each piece has a fixed cost, and 20-character pieces measured *more* gaps.
     first: int = 30  # characters in the opening piece: about 0.7 s of synthesis on this CPU
     growth: float = 1.25  # well under 1/RTF (1.5 here), so synthesis keeps ahead of playback
     cap: int = MIN_CHUNK

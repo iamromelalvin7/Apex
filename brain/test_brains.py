@@ -189,3 +189,22 @@ def test_research_falls_back_to_the_quick_brain_if_claude_fails():
 def test_the_personality_is_in_the_prompt():
     r = quick_replier()
     assert "# Personality:" in r.system_prompt()
+
+
+def limited_replier() -> Replier:
+    def handler(request: httpx.Request):
+        return httpx.Response(429, headers={"retry-after": "30"}, json={"error": {"message": "rate limited"}})
+
+    return Replier("groq", None, groq_key="k", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)), memory=mem())
+
+
+def test_a_full_groq_overflows_to_haiku_instead_of_making_him_wait():
+    r = limited_replier()
+    r.claude = FakeClaude()
+    out = "".join(collect(r.reply_stream("hi")))
+    assert "free limit" not in out
+    assert r.claude.calls[-1]["model"] == reply.OVERFLOW_MODEL
+
+
+def test_without_claude_a_full_groq_still_says_so():
+    assert "limit" in "".join(collect(limited_replier().reply_stream("hi")))

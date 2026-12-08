@@ -66,6 +66,10 @@ GROQ_VISION = os.environ.get("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-
 # Claude key, every look goes to Sonnet 5.5 (~0.5 US cents a look) whatever brain he chats on.
 # APEX_VISION=groq keeps it free.
 VISION = os.environ.get("APEX_VISION", "claude").lower()
+# When Groq's free tier is full (8,000 tokens a minute on gpt-oss-120b: two or three replies),
+# the reply goes to Claude Haiku instead of "give me a minute". ~$0.10 per million input tokens,
+# so about a twentieth of a US cent a reply. APEX_OVERFLOW_MODEL= (empty) turns this off.
+OVERFLOW_MODEL = os.environ.get("APEX_OVERFLOW_MODEL", "claude-haiku-5-5")
 VISION_MODEL = os.environ.get("APEX_VISION_MODEL", "claude-sonnet-5-5")
 # Sonnet 5.5 rejects thinking "disabled"; "between_tools" is its off switch for a tool-less call.
 VISION_THINKING: dict[str, Any] = {"thinking": {"type": "between_tools"}, "output_config": {"effort": "medium"}}
@@ -344,7 +348,13 @@ class Replier:
             elif self.anthropic:
                 out = await self._anthropic(text, self.anthropic, self.model)
             else:
-                out = await self._openai_compatible(text)
+                try:
+                    out = await self._openai_compatible(text)
+                except AllLimited:
+                    if not self._overflow:
+                        raise
+                    log.info("groq is full; answering on %s", OVERFLOW_MODEL)
+                    out = await self._anthropic(text, self.claude, OVERFLOW_MODEL)
         except Exception as e:
             return self._explain(e)
         out = out.strip() or "Done, boss."
@@ -374,9 +384,18 @@ class Replier:
                 # model is refused before a single token arrives, so falling over is still
                 # clean. Waiting for the whole answer used to put it all in front of his voice.
                 stream = self._openai_stream(text)
-            async for piece in stream:
-                out += piece
-                yield piece
+            try:
+                async for piece in stream:
+                    out += piece
+                    yield piece
+            except AllLimited:
+                # Refused before a single token, so switching brains is still seamless.
+                if out or not self._overflow:
+                    raise
+                log.info("groq is full; answering on %s", OVERFLOW_MODEL)
+                async for piece in self._anthropic_stream(text, self.claude, OVERFLOW_MODEL):
+                    out += piece
+                    yield piece
         except Exception as e:
             msg = self._explain(e)
             if out.strip():
@@ -388,6 +407,10 @@ class Replier:
                 yield msg
         out = out.strip() or "Done, boss."
         self.memory.add_turn(text, out)
+
+    @property
+    def _overflow(self) -> bool:
+        return bool(OVERFLOW_MODEL) and self.claude is not None
 
     @property
     def _going_deep(self) -> bool:

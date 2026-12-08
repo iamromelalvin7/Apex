@@ -17,3 +17,4 @@ __pycache__/
 
 # Apex: personal profile for the brain (never commit)
 brain/boss.md
+.playwright-artifacts/

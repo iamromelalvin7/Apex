@@ -56,6 +56,11 @@ class ElevenLabs:
         """
         try:
             r = await self.http.get(f"{API}/v1/user/subscription", headers=self.headers)
+            if r.status_code in (401, 403) and "missing_permissions" in r.text:
+                # A key restricted to speech can't read its own quota. It is a valid key: use it,
+                # and let the per-turn fallback catch a spent quota if it ever comes to that.
+                log.info("ElevenLabs key can't read its quota (no user_read permission); using it anyway")
+                return True
             if r.status_code in (401, 403):
                 log.warning("ElevenLabs rejected the key (%s)", r.status_code)
                 return False

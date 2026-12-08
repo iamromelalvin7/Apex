@@ -63,6 +63,9 @@ pub fn spawn(port: u16) -> std::io::Result<Child> {
         .arg("main.py")
         .current_dir(&dir)
         .env("APEX_BRAIN_PORT", port.to_string())
+        // On Windows, killing the child only stops the venv launcher, not the real interpreter it
+        // starts. The brain watches this PID and exits itself when the app is gone.
+        .env("APEX_APP_PID", std::process::id().to_string())
         .env("PYTHONUNBUFFERED", "1")
         // Python would otherwise encode stdout/stderr with the locale codec (cp1252 on Windows),
         // which mangles Pidgin, Thai and emoji in the log lines we forward to the terminal.

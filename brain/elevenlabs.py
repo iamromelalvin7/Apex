@@ -87,6 +87,16 @@ class ElevenLabs:
         r.raise_for_status()
         return str(r.json().get("text", "")).strip()
 
+    async def piece(self, text: str) -> bytes:
+        """One clause, whole. With this, replies are spoken clause by clause as the brain
+        writes them, instead of after the last word: the same characters, so the same credit."""
+        return b"".join([c async for c in self.speak(text)])
+
+    async def piece_live(self, text: str) -> AsyncIterator[bytes]:
+        """The opening clause, played as its audio streams in (~0.47 s to first sound here)."""
+        async for c in self.speak(text):
+            yield c
+
     async def speak(self, text: str) -> AsyncIterator[bytes]:
         """Yields raw PCM16 mono at TTS_RATE as it streams in."""
         voice = self.devil_voice_id if self.devil else self.voice_id

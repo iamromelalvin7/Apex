@@ -1288,7 +1288,45 @@ async def ws(socket: WebSocket) -> None:
         hub.clients.pop(socket, None)
 
 
+def die_with_app() -> None:
+    """Exit when the app that started us is gone, however it went (closed, crashed, killed).
+
+    On Windows the app can only kill the venv's launcher process, not the interpreter it
+    spawned, so without this a closed Apex left a brain behind that kept listening, talking
+    in the old voice and spending the Groq rate limit.
+    """
+    pid = int(os.environ.get("APEX_APP_PID") or 0)
+    if not pid:
+        return
+
+    def watch() -> None:
+        if os.name == "nt":
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if not h:
+                os._exit(0)  # already gone
+            k32.WaitForSingleObject(h, 0xFFFFFFFF)
+        else:
+            import time as _t
+
+            while True:
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    break
+                _t.sleep(2)
+        log.info("the app has gone; brain exiting")
+        os._exit(0)
+
+    import threading
+
+    threading.Thread(target=watch, name="die-with-app", daemon=True).start()
+
+
 def main() -> None:
+    die_with_app()
     import uvicorn
 
     port = int(os.environ.get("APEX_BRAIN_PORT", "8765"))

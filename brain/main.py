@@ -36,6 +36,8 @@ from memory import Memory
 from personality import PRESETS, Personality, catalogue
 from reply import Replier
 from research import Research
+from slides import Presenter
+from slides import wanted as slides_wanted
 from study import Study
 from study import wanted as study_wanted
 from voice import VoiceLoop
@@ -104,6 +106,8 @@ study = Study(
     quiet=lambda: not voice.speaking,
     hush=lambda: voice.hush(),
 )
+# Presentation mode: explains the boss's slides as he goes. Same late binding as study.
+presenter = Presenter(lambda t: voice.say(t), hub.emit, replier.look, hush=lambda: voice.hush(), screen=eyes.SCREEN)
 # Taking control of the mouse and keyboard. Same late binding as study: voice doesn't exist yet.
 control = Control(settings.anthropic_key, lambda t: voice.say(t), hub.emit, screen=eyes.SCREEN)
 ORPHEUS_NOTE = (
@@ -232,6 +236,20 @@ def control_command(text: str) -> str | None:
     return None
 
 
+async def slides_command(text: str) -> str | None:
+    """Presentation mode's triggers. None when it isn't one, so the sentence falls through."""
+    want = slides_wanted(text, presenter.on)
+    if want == "on":
+        return await presenter.start()
+    if want == "off":
+        return await presenter.stop() if (presenter.on or presenter.preparing) else None
+    if want == "again":
+        return await presenter.again()
+    if want == "deeper":
+        return await presenter.deeper(text)
+    return None
+
+
 async def study_command(text: str) -> str | None:
     """Study mode's own triggers, which run ahead of everything else.
 
@@ -265,7 +283,7 @@ async def _think(text: str) -> str:
     said = control_command(text)
     if said is not None:
         return said
-    said = await study_command(text)
+    said = await slides_command(text) or await study_command(text)
     if said is not None:
         return said
     hit = commands.handle(text)
@@ -295,7 +313,7 @@ async def _think_stream(text: str) -> AsyncIterator[str]:
     if said is not None:
         yield said
         return
-    said = await study_command(text)
+    said = await slides_command(text) or await study_command(text)
     if said is not None:
         yield said
         return
@@ -676,6 +694,32 @@ replier.add_tool(
     tool_study,
 )
 
+
+
+async def tool_present(args: dict[str, Any]) -> str:
+    if args.get("on") is False:
+        return await presenter.stop()
+    return await presenter.start(args.get("path") or None)
+
+
+replier.add_tool(
+    {
+        "name": "present_slides",
+        "description": "Presentation mode: he reads the boss's slide deck (PDF or PowerPoint) ahead of time, "
+        "then explains each slide out loud the moment it appears in the slideshow. Use it when he asks you "
+        "to explain, narrate or present his slides or deck. Without a path it uses the deck open in "
+        "PowerPoint, else his newest deck file. This exists: never say there is no presentation mode.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "on": {"type": "boolean", "description": "true to start, false to stop."},
+                "path": {"type": "string", "description": "Full path to the deck, if he named one."},
+            },
+            "required": ["on"],
+        },
+    },
+    tool_present,
+)
 
 # ── control, media, documents, messages ──
 async def tool_take_control(args: dict[str, Any]) -> str:
@@ -1139,6 +1183,7 @@ async def lifespan(_: FastAPI):
     spawn(voice.run())
     yield
     await study.stop()
+    await presenter.stop()
     for t in list(tasks):
         t.cancel()
 

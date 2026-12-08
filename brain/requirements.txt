@@ -18,3 +18,5 @@ kokoro-onnx>=0.4
 python-docx>=1.1
 # Music. The distro's yt-dlp goes stale within weeks; this one is kept current by pip.
 yt-dlp>=2026.1
+# Presentation mode: renders slide decks to images for recognising slides on screen.
+pypdfium2>=4

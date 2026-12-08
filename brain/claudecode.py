@@ -92,11 +92,13 @@ Remove-Item Env:ANTHROPIC_AUTH_TOKEN -ErrorAction SilentlyContinue
 Set-Location -LiteralPath {_ps(str(job))}
 Write-Host {_ps('Apex -> Claude Code (' + model + '): ' + title)} -ForegroundColor Cyan
 Write-Host 'Working... the result appears here when it is done.' -ForegroundColor DarkGray
-$prompt = Get-Content -Raw -Encoding UTF8 -LiteralPath 'prompt.txt'
-$out = & {_ps(cli)} -p $prompt --output-format json --model {_ps(model)} --no-session-persistence `
+# The prompt goes in on stdin: Windows PowerShell mangles double quotes inside an argument.
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$out = Get-Content -Raw -Encoding UTF8 -LiteralPath 'prompt.txt' | & {_ps(cli)} -p --output-format json --model {_ps(model)} --no-session-persistence `
   --system-prompt {_ps(system)} --setting-sources project --strict-mcp-config --mcp-config mcp.json `
-  --disable-slash-commands --allowedTools Read --disallowedTools 'Bash Edit Write NotebookEdit WebFetch WebSearch Agent' {dirs} 2>&1
+  --disable-slash-commands --allowedTools Read --disallowedTools 'Bash Edit Write NotebookEdit WebFetch WebSearch Agent' {dirs} 2> 'stderr.txt'
 $text = ($out | Out-String)
+if (-not $text.Trim()) {{ $text = Get-Content -Raw -ErrorAction SilentlyContinue 'stderr.txt' }}
 [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'result.tmp'), $text, [System.Text.UTF8Encoding]::new($false))
 Move-Item -Force 'result.tmp' 'result.json'
 try {{ $r = $text | ConvertFrom-Json; Write-Host ''; Write-Host $r.result }} catch {{ Write-Host $text }}
@@ -111,6 +113,7 @@ async def run(
     title: str,
     system: str = "You are a careful assistant working for Apex, a personal AI. Follow the task exactly.",
     add_dirs: list[Path] | None = None,
+    files: list[Path] | None = None,
     model: str | None = None,
     timeout: float = TIMEOUT,
 ) -> str:
@@ -121,6 +124,9 @@ async def run(
     job = jobs_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     job.mkdir(parents=True, exist_ok=True)
     (job / "prompt.txt").write_text(prompt, encoding="utf-8")
+    # Files the job reads go *into* its folder: headless Claude Code can't ask to read elsewhere.
+    for f in files or []:
+        shutil.copyfile(f, job / f.name)
     # A file, not inline JSON: Windows PowerShell strips the quotes off JSON passed to a program.
     (job / "mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
     hv = hivetty()
@@ -168,11 +174,12 @@ async def run(
 
 def parse(raw: str) -> str:
     """The final text out of `claude -p --output-format json`, or a clear error."""
-    start = raw.find("{")
+    start = raw.find('{"')
     try:
         if start < 0:
             raise json.JSONDecodeError("no JSON", raw, 0)
-        data: dict[str, Any] = json.loads(raw[start:])
+        # raw_decode: Claude Code can print warnings around the JSON (sign-in expiry, updates).
+        data, _ = json.JSONDecoder().raw_decode(raw[start:])
     except json.JSONDecodeError:
         raise ClaudeCodeError(f"Claude Code didn't return JSON: {raw.strip()[:200]}") from None
     if data.get("is_error") or data.get("subtype") not in (None, "success"):

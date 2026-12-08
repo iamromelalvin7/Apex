@@ -39,7 +39,7 @@ def test_parse_failure_raises(raw):
 def test_job_script_bills_the_subscription(tmp_path: Path):
     s = claudecode.job_script(tmp_path, "deck", "sys", [tmp_path / "deck"], "opus", None)
     # The API key must be gone before claude runs, or it bills the key instead.
-    assert s.index("Remove-Item Env:ANTHROPIC_API_KEY") < s.index(" -p $prompt")
+    assert s.index("Remove-Item Env:ANTHROPIC_API_KEY") < s.index(" -p --output-format json")
     assert "Remove-Item Env:ANTHROPIC_AUTH_TOKEN" in s
     # Lean and safe: no user hooks or MCP servers, read-only tools.
     assert "--setting-sources project" in s and "--mcp-config mcp.json" in s

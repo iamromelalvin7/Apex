@@ -41,7 +41,7 @@ FRAME = MIC_RATE * FRAME_MS // 1000  # samples per frame
 # How long to let a device prove it can hear. A working one delivers its first 30 ms
 # block almost at once, so this is slack rather than a guess - it is only ever paid in
 # full by a device that opens and then says nothing.
-PROBE_MS = int(os.environ.get("BOOGEYMAN_MIC_PROBE", "400"))
+PROBE_MS = int(os.environ.get("APEX_MIC_PROBE", "400"))
 
 # Endpoints that record whatever the speakers are playing. Picking one of these by
 # accident turns every reply he gives into his next question.
@@ -51,7 +51,7 @@ LOOPBACK = re.compile(r"stereo\s*mix|what\s*u\s*hear|wave\s*out|loopback|pc\s*sp
 # waiting to be sure you are finished. 550 was cautious; 400 still rides out the gaps inside
 # an ordinary sentence and hands back 150 ms of every single turn. Raise it if he starts
 # cutting you off mid-thought.
-END_MS = int(os.environ.get("BOOGEYMAN_END_MS", "400"))
+END_MS = int(os.environ.get("APEX_END_MS", "400"))
 
 
 def rms(pcm: np.ndarray) -> float:
@@ -250,7 +250,7 @@ class Mic:
             frame = indata[:, 0].copy()
             loop.call_soon_threadsafe(self._put, frame)
 
-        # BOOGEYMAN_MIC is an instruction, not a hint. If it names a device that cannot
+        # APEX_MIC is an instruction, not a hint. If it names a device that cannot
         # hear, say so loudly - quietly substituting a different microphone is worse.
         self.device = device if device is not None else find_input()
         self.stream = sd.InputStream(

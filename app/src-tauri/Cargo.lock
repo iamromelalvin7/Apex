@@ -184,7 +184,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "boogeyman"
+name = "apex"
 version = "0.1.0"
 dependencies = [
  "futures-util",

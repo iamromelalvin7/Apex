@@ -11,7 +11,7 @@ export const PALETTES: Record<'normal' | 'devil', Palette> = {
     dim: 'rgba(236,234,230,0.66)',
     muted: 'rgba(236,234,230,0.38)',
     faint: 'rgba(236,234,230,0.12)',
-    accent: '#ff4a1c',
+    accent: '#19c9f6',
     fill: 'rgba(14,14,16,0.74)',
     edge: 'rgba(236,234,230,0.22)',
   },
@@ -115,7 +115,7 @@ export function drawVoice(ctx: CanvasRenderingContext2D, w: number, h: number, p
   const now = performance.now()
   const live = now - c.at < 400
   const active = live && c.level > 0.05
-  const top = frame(ctx, w, h, p, source === 'mic' ? '01' : '02', source === 'mic' ? 'YOUR VOICE' : 'BOOGEYMAN', {
+  const top = frame(ctx, w, h, p, source === 'mic' ? '01' : '02', source === 'mic' ? 'YOUR VOICE' : 'APEX', {
     text: active ? `${Math.round(c.level * 100)}%` : 'IDLE',
     hot: active,
   })

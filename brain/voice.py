@@ -40,14 +40,14 @@ log = logging.getLogger("brain.voice")
 Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 CHUNK = 1024  # playback block (~43 ms at 24 kHz): one level update each
-BARGE_IN = os.environ.get("BOOGEYMAN_BARGE_IN", "1").lower() not in ("0", "off", "false", "no")
+BARGE_IN = os.environ.get("APEX_BARGE_IN", "1").lower() not in ("0", "off", "false", "no")
 # Higher = you must talk louder to interrupt him. Raise it if he cuts himself off on loud speakers.
-BARGE_SENSITIVITY = float(os.environ.get("BOOGEYMAN_BARGE_LEVEL", "1.0"))
+BARGE_SENSITIVITY = float(os.environ.get("APEX_BARGE_LEVEL", "1.0"))
 BARGE_FRAMES = 6  # ~180 ms of you talking over him
 # The first stretch of every reply, in seconds, during which he only learns his own echo and
 # can't be interrupted. Long enough for the learner to settle; short enough that talking over
 # him still works almost at once.
-BARGE_GRACE = float(os.environ.get("BOOGEYMAN_BARGE_GRACE", "0.7"))
+BARGE_GRACE = float(os.environ.get("APEX_BARGE_GRACE", "0.7"))
 # How much of his own voice is assumed to come back through the mic before anything is known.
 # This starts low on purpose. The two ways of being wrong are not symmetric: too sensitive and
 # he clips himself, which you hear immediately and the learner below corrects within a second;
@@ -61,7 +61,7 @@ BARGE_COUPLING_MAX = 1.5  # was 3.0, which could pin the gate at 1.58 - unreacha
 # into a laptop mic sits near 0.10 and a clearly raised voice near 0.20, so a gate above this
 # cannot be cleared by a human being and the feature is dead. Scales with BARGE_SENSITIVITY so
 # raising that for loud speakers still lifts the ceiling with it.
-BARGE_CEILING = float(os.environ.get("BOOGEYMAN_BARGE_CEILING", "0.18"))
+BARGE_CEILING = float(os.environ.get("APEX_BARGE_CEILING", "0.18"))
 # Room noise above this puts the speech threshold (3x noise) past anything a voice reaches
 # into a laptop mic (~0.10, ~0.20 raised). See VoiceLoop.check_gain.
 NOISE_TOO_LOUD = 0.15
@@ -74,7 +74,7 @@ PHANTOM = re.compile(
     r"(?P<w>\w+)(?:\W+(?P=w)\b){3,})\W*$",  # one word said four times or more: "The The The The"
     re.I,
 )
-SUMMONED = "Yes, boss?"  # the answer to a bare "hey kay"
+SUMMONED = "Yes, boss?"  # the answer to a bare "hey apex"
 CHARS_PER_SEC = 14.0  # rough speaking rate, to find where he stopped
 
 PAUSE = re.compile(r"^\W*(pause|stop|wait|hold\s*on|hold\s*up|shh+|quiet|be\s*quiet|shut\s*up|one\s*sec(ond)?|enough|ok(ay)?\s*stop)\b", re.I)
@@ -108,7 +108,10 @@ class VoiceLoop:
         after_turn: Callable[[], Awaitable[None]] | None = None,
         reply_stream: Callable[[str], AsyncIterator[str]] | None = None,
         tts_obj: Any | None = None,
+        polish: Callable[[str], str] | None = None,
     ):
+        # Rewrites a built-in line for the current personality ("Yes, boss?" -> "Yes, sir?").
+        self.polish = polish or (lambda t: t)
         self.tts_rate = tts_rate
         self.after_turn = after_turn  # runs once the reply has been spoken (e.g. shutdown)
         self.emit = emit
@@ -305,7 +308,7 @@ class VoiceLoop:
             return text, True
         woken, rest = wake.gate(text)
         if woken and not rest:
-            # "Hey kay" and nothing else: he answers and keeps listening for what comes next.
+            # "Hey apex" and nothing else: he answers and keeps listening for what comes next.
             self.awake_until = time.monotonic() + wake.SUMMON_SECONDS
             return "", True
         if woken:
@@ -367,7 +370,8 @@ class VoiceLoop:
                 shown = True
 
         live = getattr(self.tts_obj, "piece_live", None)
-        played = await self._speak(speak_live(piece, written(), live=live))
+        pace = getattr(self.tts_obj, "pace", None)  # a local voice wants small, growing pieces
+        played = await self._speak(speak_live(piece, written(), live=live, pace=pace))
         out = "".join(said).strip()
         if out and not shown:  # cut off before the brain finished
             log.info("reply (cut short): %r", out[:160])
@@ -396,6 +400,7 @@ class VoiceLoop:
                 return await self.say(text, locked=True)
         if not (self.tts and self.speaker):
             return
+        text = self.polish(text)
         played = await self._speak(self.tts(text))
         if self.interrupt.is_set() and self.keep_unsaid:
             self.unsaid = rest_of(text, played / self.tts_rate)

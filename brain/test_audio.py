@@ -16,7 +16,7 @@ import os
 import sys
 import types
 
-os.environ["BOOGEYMAN_VOICE"] = "0"
+os.environ["APEX_VOICE"] = "0"
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
@@ -223,7 +223,7 @@ def made(device):
 
 
 def test_an_explicit_choice_is_obeyed_without_shopping(sd):
-    # BOOGEYMAN_MIC is an instruction. Quietly substituting another device would hide a
+    # APEX_MIC is an instruction. Quietly substituting another device would hide a
     # typo behind a microphone the boss never asked for.
     fake = sd([dev("Mic"), dev("Other")], delivers={0: 480, 1: 480})
     mic = made(1)

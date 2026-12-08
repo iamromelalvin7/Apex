@@ -12,7 +12,7 @@ import { eyeFragment, eyeVertex } from './eyeShader'
 
 /** Palettes. Normal = warm orange-red accent on white; Devil = blood red everything. */
 const PALETTE = {
-  normal: { accent: new THREE.Color('#ff4a1c'), line: new THREE.Color('#e9edf2'), star: new THREE.Color('#ffffff'), bg: new THREE.Color('#000000') },
+  normal: { accent: new THREE.Color('#19c9f6'), line: new THREE.Color('#e9edf2'), star: new THREE.Color('#ffffff'), bg: new THREE.Color('#000000') },
   devil: { accent: new THREE.Color('#ff0820'), line: new THREE.Color('#ff3a3a'), star: new THREE.Color('#ff6a6a'), bg: new THREE.Color('#070000') },
 }
 

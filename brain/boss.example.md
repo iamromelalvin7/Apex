@@ -1,6 +1,6 @@
 <!--
 Copy to brain/boss.md (gitignored) and write about yourself in your own words.
-The Boogeyman reads it on every reply. He also learns more over time with his own memory.
+Apex reads it on every reply. He also learns more over time with his own memory.
 -->
 - My name is ...
 - I'm based in ...

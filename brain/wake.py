@@ -3,7 +3,7 @@
 A microphone in a room picks up the television, a phone call, somebody else's conversation and
 half of what the boss mutters to himself. Answering all of it out loud is worse than useless.
 So by default he says nothing, and a sentence only gets a spoken reply when it opens with the
-wake word: "kay, how far" is for him, "how far" is not.
+wake word: "Apex, what's next" is for him, "what's next" is not.
 
 Two gates, not one, because "be quiet" and "do nothing" are different requests:
 
@@ -28,27 +28,26 @@ from __future__ import annotations
 import os
 import re
 
-# "kay" is what the boss actually says; the rest are what speech-to-text turns it into. Whisper
-# hears a clipped "kay" as "Okay" or "OK" about as often as it gets it right, so they all count.
-# Narrow this to just "kay" if the room says "okay" a lot - it is a comma-separated list.
-# "key", "keith", "kai" and "cay" are what Whisper made of a clipped "kay" in the boss's own
-# voice ("Hey, Keith." / "Hello Key, open Spotify." / "Hey, Key."), each one a summons he ignored.
+# "apex" is what the boss says; the rest are what speech-to-text turns it into. Whisper splits
+# or blurs the name when it is said quickly ("a pex", "apec", "apax", "a-pecs"), and a summons
+# it mishears is a summons he ignores, so they all count. It is a comma-separated list: narrow
+# it if one of these turns out to be a word your room actually says.
 WORDS = [
     w.strip()
-    for w in os.environ.get("BOOGEYMAN_WAKE", "kay,okay,ok,k,key,keith,kai,kei,cay").split(",")
+    for w in os.environ.get("APEX_WAKE", "apex,a pex,a-pex,apec,apecs,apax,apexx,aipex,eipex,ape x").split(",")
     if w.strip()
 ]
-ON = os.environ.get("BOOGEYMAN_WAKE_WORD", "1").lower() not in ("0", "off", "false", "no")
+ON = os.environ.get("APEX_WAKE_WORD", "1").lower() not in ("0", "off", "false", "no")
 # Seconds after a spoken answer during which he keeps replying without being woken again, so a
 # real back-and-forth doesn't need the word every time. 0 (the default) means every sentence
 # needs it, which is the quietest and the least surprising.
-FOLLOWUP = float(os.environ.get("BOOGEYMAN_WAKE_FOLLOWUP", "0"))
+FOLLOWUP = float(os.environ.get("APEX_WAKE_FOLLOWUP", "0"))
 
 # Leading punctuation is allowed because speech-to-text likes to open with one, and the
-# trailing class eats the comma in "Kay, open Spotify".
-# People call a name with a greeting in front of it: "hey kay", "hello kay". The greeting is
-# optional, and remembered, because "hey kay" on its own is a real summons where "okay" is not.
-GREET = r"(?P<greet>(?:hey|hi|hello|yo|oya|ay)[\s,.!]+)?"
+# trailing class eats the comma in "Apex, open Spotify".
+# People call a name with a greeting in front of it: "hey apex", "hello apex". The greeting is
+# optional, and remembered, because "hey apex" on its own is a real summons where a bare name is not.
+GREET = r"(?P<greet>(?:hey|hi|hello|yo|ok|okay|ay)[\s,.!]+)?"
 # Words people put in front of a name without thinking: "Yes, ok, check it", "So okay, install
 # it". Each of those was dropped as not meant for him. Only these, and only right before the
 # wake word, so "so I typed the password" still isn't a summons.
@@ -57,15 +56,15 @@ WAKE = re.compile(
     r"^[\s\"'(\[-]*" + FILLER + GREET + r"(?:" + "|".join(re.escape(w) for w in WORDS) + r")\b[\s,.:;!?\"')\]-]*",
     re.I,
 )
-# How long after a bare "hey kay" he takes the next sentence as meant for him.
+# How long after a bare "hey apex" he takes the next sentence as meant for him.
 SUMMON_SECONDS = 10.0
 # How long after he asks a question he takes the answer without being woken again.
-QUESTION_SECONDS = float(os.environ.get("BOOGEYMAN_WAKE_QUESTION", "15"))
+QUESTION_SECONDS = float(os.environ.get("APEX_WAKE_QUESTION", "15"))
 
 # An instruction looks like an instruction: it starts with a verb. Anchored on purpose - see
 # the note up top about why that anchor is doing the real work.
 ACT = re.compile(
-    r"^(?:please\s+|abeg\s+|now\s+|just\s+|can\s+you\s+|could\s+you\s+|i\s+want\s+you\s+to\s+)*"
+    r"^(?:please\s+|now\s+|just\s+|can\s+you\s+|could\s+you\s+|i\s+want\s+you\s+to\s+)*"
     # No "continue" or "resume": picking up an answer he was cut off mid-way through is handled
     # before this gate is ever reached, and there is no tool behind either word, so letting them
     # through only buys a model call that does nothing.
@@ -95,9 +94,9 @@ MODE_WORDS = 6
 def gate(text: str) -> tuple[bool, str]:
     """Split a heard sentence into "is this for him?" and "what did he actually say?".
 
-    Returns (woken, text). The wake word itself is stripped, because "kay open Spotify" should
-    reach the brain as "open Spotify" - leaving it in means the model has to guess whether
-    "kay" was a name, a typo or a yes.
+    Returns (woken, text). The wake word itself is stripped, because "apex open Spotify" should
+    reach the brain as "open Spotify" - leaving it in means the model has to guess what the
+    extra word was doing there.
     """
     m = WAKE.match(text)
     if not m:
@@ -105,7 +104,7 @@ def gate(text: str) -> tuple[bool, str]:
     rest = text[m.end() :].strip()
     if rest:
         return True, rest
-    # A bare "okay" is a noise, not a summons. "Hey kay" is a summons: (True, "").
+    # A bare "apex" is usually a mishearing, not a summons. "Hey apex" is a summons: (True, "").
     return (True, "") if m.group("greet") else (False, "")
 
 

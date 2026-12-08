@@ -1,13 +1,14 @@
-"""What the Boogeyman says back.
+"""What Apex says back.
 
-Pluggable LLM provider:
-  - anthropic: Claude (ANTHROPIC_API_KEY)
-  - groq:      Groq's free tier, OpenAI-compatible (GROQ_API_KEY)
-  - openai:    any OpenAI-compatible endpoint (LLM_BASE_URL + LLM_API_KEY + LLM_MODEL),
-               e.g. Gemini or OpenRouter
+Two brains:
+  - the everyday brain, quick and free: Groq (GROQ_API_KEY) by default, or Claude, or any
+    OpenAI-compatible endpoint (LLM_BASE_URL + LLM_API_KEY + LLM_MODEL), e.g. Gemini or OpenRouter
+  - the deep brain, slow and strong: Claude Opus (ANTHROPIC_API_KEY, APEX_DEEP_MODEL). It takes
+    over in deep mode ("let's do deep work") and always runs the research agent when available.
 With no key at all he falls back to a few built-in lines.
 
-Personality comes from persona.md (+ optional boss.md); long-term memory from memory.py.
+Personality comes from persona.md + the chosen preset in personalities/ (+ optional boss.md);
+long-term memory from memory.py.
 The model can call tools (remember / forget) in a short loop before answering.
 """
 
@@ -34,14 +35,15 @@ except ImportError:  # anthropic is optional; an empty tuple simply never matche
     APIStatusError = AnthropicError = ()  # type: ignore[assignment,misc]
 
 from memory import Memory
+from personality import Personality
 
 log = logging.getLogger("brain.reply")
 
 HERE = Path(__file__).parent
-FALLBACK_GREETINGS = ["Hello, boss.", "I'm here, boss.", "Hey, boss. I'm listening."]
+FALLBACK_GREETINGS = ["Hello, boss.", "I'm here, boss.", "At your service, boss."]
 GROQ_URL = "https://api.groq.com/openai/v1"
 MAX_TOOL_ROUNDS = 4
-# He was answering "how far boss" with 210 characters: eleven seconds of talking at a man who
+# He was answering "how are you, boss" with 210 characters: eleven seconds of talking at a man who
 # asked how his day was. persona.md already asks for 1-3 sentences and he drifts off it anyway,
 # so this goes last in the system prompt, where recency does the arguing.
 BREVITY = (
@@ -55,31 +57,47 @@ BREVITY = (
 # A backstop against a runaway monologue, not the real limit on length: that's BREVITY. It has
 # to be generous, because a tool call's arguments are output tokens too - at 400, a letter
 # written into create_document or a send_email body was cut off mid-call and never ran.
-VOICE_TOKENS = int(os.environ.get("BOOGEYMAN_REPLY_TOKENS", "4096"))
+VOICE_TOKENS = int(os.environ.get("APEX_REPLY_TOKENS", "4096"))
 # A screen answer is a verdict plus one line of why, so it needs less room than a chat reply.
-VISION_TOKENS = int(os.environ.get("BOOGEYMAN_VISION_TOKENS", "200"))
+VISION_TOKENS = int(os.environ.get("APEX_VISION_TOKENS", "200"))
 # Groq's text models are blind, so a look can't ride the GROQ_FALLBACKS chain.
 GROQ_VISION = os.environ.get("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
+# Reading the screen is where a cheap model hurts most: small text, charts, equations. With a
+# Claude key, every look goes to Sonnet 5.5 (~0.5 US cents a look) whatever brain he chats on.
+# APEX_VISION=groq keeps it free.
+VISION = os.environ.get("APEX_VISION", "claude").lower()
+VISION_MODEL = os.environ.get("APEX_VISION_MODEL", "claude-sonnet-5-5")
+# Sonnet 5.5 rejects thinking "disabled"; "between_tools" is its off switch for a tool-less call.
+VISION_THINKING: dict[str, Any] = {"thinking": {"type": "between_tools"}, "output_config": {"effort": "medium"}}
 # Claude thinks before it answers unless told otherwise, and on a voice turn that is pure delay.
-# Measured on "how far boss": 146 output tokens of deliberation to produce 55 characters of
+# Measured on a two-word greeting: 146 output tokens of deliberation to produce 55 characters of
 # "doing fine, ready when you are", and 748 ms of silence before the first word - half the wait
 # on a short turn. Chatting doesn't need it, and turning it off also retires the "invalid
 # signature in thinking block" failure that used to kill a turn mid-tool-call. The research
-# agent keeps its own call, and its reasoning, untouched. BOOGEYMAN_THINK=1 puts it back.
-THINK = os.environ.get("BOOGEYMAN_THINK", "0").lower() not in ("0", "off", "false", "no")
+# agent keeps its own call, and its reasoning, untouched. APEX_THINK=1 puts it back.
+THINK = os.environ.get("APEX_THINK", "0").lower() not in ("0", "off", "false", "no")
 NO_THINKING: dict[str, Any] = {} if THINK else {"thinking": {"type": "disabled"}}
-HISTORY_TO_LLM = int(os.environ.get("BOOGEYMAN_HISTORY", "12"))  # messages of recent chat sent with each turn
+HISTORY_TO_LLM = int(os.environ.get("APEX_HISTORY", "12"))  # messages of recent chat sent with each turn
 # Groq's free tier limits each model separately (per minute and per day). When one is used up,
 # he moves on to the next instead of going quiet.
 GROQ_FALLBACKS = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "llama-3.1-8b-instant"]
+
+# The deep brain. Opus 4.6 thinks adaptively (it decides how much each turn deserves) and
+# `effort` sets how hard it may try. Deep mode is opted into for hard work, so it thinks;
+# the quick brain never does, because on a voice turn thinking is pure delay.
+DEEP_MODEL = os.environ.get("APEX_DEEP_MODEL", "claude-opus-5-5")  # smarter than 4.6, and 20% cheaper
+DEEP_EFFORT = os.environ.get("APEX_DEEP_EFFORT", "high")
+DEEP_TOKENS = int(os.environ.get("APEX_DEEP_TOKENS", "16000"))
+DEEP_TOOL_ROUNDS = 8
+DEEP_THINKING: dict[str, Any] = {"thinking": {"type": "adaptive"}, "output_config": {"effort": DEEP_EFFORT}}
 
 
 # On a slow or distant link the TLS handshake is the thing that times out, and httpx drops idle
 # pooled connections after 5s by default, so every voice turn pays for a fresh one. Keep the
 # connection warm between turns, allow a generous handshake, and retry connect failures.
-CONNECT_TIMEOUT = float(os.environ.get("BOOGEYMAN_CONNECT_TIMEOUT", "30"))
-KEEPALIVE_S = float(os.environ.get("BOOGEYMAN_KEEPALIVE", "300"))
-CONNECT_RETRIES = int(os.environ.get("BOOGEYMAN_CONNECT_RETRIES", "2"))
+CONNECT_TIMEOUT = float(os.environ.get("APEX_CONNECT_TIMEOUT", "30"))
+KEEPALIVE_S = float(os.environ.get("APEX_KEEPALIVE", "300"))
+CONNECT_RETRIES = int(os.environ.get("APEX_CONNECT_RETRIES", "2"))
 
 
 def _transport() -> httpx.AsyncHTTPTransport:
@@ -142,8 +160,10 @@ class Replier:
         http: httpx.AsyncClient | None = None,
         memory: Memory | None = None,
         on_memory: Callable[[], Awaitable[None]] | None = None,
+        personality: Personality | None = None,
     ):
         self.memory = memory or Memory()
+        self.personality = personality or Personality()
         self.on_memory = on_memory
         self.devil = False  # devil mode: colder, shorter, meaner. Same limits (see devil.md).
         # Extra tools registered by the app: name -> (schema, async handler(args) -> result str)
@@ -155,11 +175,16 @@ class Replier:
         self.key = {"anthropic": anthropic_key, "groq": groq_key, "openai": openai_key}.get(self.provider)
         self.base = GROQ_URL if self.provider == "groq" else (openai_base or "").rstrip("/")
         self.anthropic = None
-        if self.provider == "anthropic":
+        self.claude = None  # the deep brain's client, whenever there is an Anthropic key
+        self.deep = False  # deep mode: every turn goes to the deep brain until it is turned off
+        if anthropic_key:
             from anthropic import AsyncAnthropic
 
-            # The SDK keeps its own pool and retry budget; give it the same patience.
-            self.anthropic = AsyncAnthropic(api_key=anthropic_key, timeout=60.0, max_retries=CONNECT_RETRIES + 1)
+            # The SDK keeps its own pool and retry budget; give it the same patience. Deep turns
+            # think before answering, so they get far longer than a quick one.
+            self.claude = AsyncAnthropic(api_key=anthropic_key, timeout=600.0, max_retries=CONNECT_RETRIES + 1)
+        if self.provider == "anthropic":
+            self.anthropic = self.claude
 
     @property
     def online(self) -> bool:
@@ -167,6 +192,18 @@ class Replier:
 
     @property
     def label(self) -> str:
+        quick = f"{self.provider}:{self.model}" if self.online else "built-in"
+        return f"{quick} + deep:{DEEP_MODEL}" if self.can_go_deep else quick
+
+    @property
+    def can_go_deep(self) -> bool:
+        return self.claude is not None
+
+    @property
+    def brain(self) -> str:
+        """Which brain is answering right now, for the HUD."""
+        if self.deep and self.claude is not None:
+            return f"anthropic:{DEEP_MODEL}"
         return f"{self.provider}:{self.model}" if self.online else "built-in"
 
     @property
@@ -216,7 +253,8 @@ class Replier:
         before every single answer. Everything that changes turn to turn goes in the volatile
         half, which sits after the cache breakpoint: saved facts, the clock, and the mode.
         """
-        stable = [load_text("persona.md") or "You are the Boogeyman, the boss's personal AI. Speak briefly."]
+        stable = [load_text("persona.md") or "You are Apex, the boss's personal AI. Speak briefly."]
+        stable.append(self.personality.prompt())
         boss = load_text("boss.md")
         if boss:
             stable.append("## The boss (his own words)\n" + boss)
@@ -231,6 +269,12 @@ class Replier:
             # A tone shift only: devil.md restates that every limit from the normal persona
             # still applies.
             volatile.append(load_text("devil.md") or "Devil mode: answer in one cold, flat sentence. Same limits as always.")
+        if self.deep and self.claude is not None:
+            volatile.append(
+                "## Deep mode\nDeep mode is on: you are the deep brain. Think the problem through properly. "
+                "Spoken answers still stay short; put long output (plans, drafts, analysis) into a document "
+                "with create_document and tell him it's there."
+            )
         volatile.append(BREVITY)  # last, because this is the one he keeps forgetting
         return "\n\n".join(stable), "\n\n".join(volatile)
 
@@ -292,10 +336,15 @@ class Replier:
         return "Something broke on my side, boss. Say that again."
 
     async def reply(self, text: str) -> str:
-        if not self.online:
+        if not self.online and not self._going_deep:
             return fallback(text)
         try:
-            out = await (self._anthropic(text) if self.anthropic else self._openai_compatible(text))
+            if self._going_deep:
+                out = await self._anthropic(text, self.claude, DEEP_MODEL, deep=True)
+            elif self.anthropic:
+                out = await self._anthropic(text, self.anthropic, self.model)
+            else:
+                out = await self._openai_compatible(text)
         except Exception as e:
             return self._explain(e)
         out = out.strip() or "Done, boss."
@@ -309,23 +358,25 @@ class Replier:
         of silence every turn: the brain's last token and the voice's first request were strictly
         sequential. Now they overlap.
         """
-        if not self.online:
+        if not self.online and not self._going_deep:
             out = fallback(text)
             yield out
             self.memory.add_turn(text, out)
             return
         out = ""
         try:
-            if self.anthropic:
-                async for piece in self._anthropic_stream(text):
-                    out += piece
-                    yield piece
+            if self._going_deep:
+                stream = self._anthropic_stream(text, self.claude, DEEP_MODEL, deep=True)
+            elif self.anthropic:
+                stream = self._anthropic_stream(text, self.anthropic, self.model)
             else:
-                # The OpenAI-compatible path goes through _chat(), which carries the Groq
-                # per-model fallback and cooldowns. Not worth forking that for streaming, so he
-                # gets the answer in one piece here, exactly as he did before.
-                out = await self._openai_compatible(text)
-                yield out
+                # Streamed too, with the same per-model fallback as _chat(): a rate-limited
+                # model is refused before a single token arrives, so falling over is still
+                # clean. Waiting for the whole answer used to put it all in front of his voice.
+                stream = self._openai_stream(text)
+            async for piece in stream:
+                out += piece
+                yield piece
         except Exception as e:
             msg = self._explain(e)
             if out.strip():
@@ -337,6 +388,10 @@ class Replier:
                 yield msg
         out = out.strip() or "Done, boss."
         self.memory.add_turn(text, out)
+
+    @property
+    def _going_deep(self) -> bool:
+        return self.deep and self.claude is not None
 
     # ── tools ──
     def add_tool(self, schema: dict[str, Any], handler: Callable[[dict[str, Any]], Awaitable[str]]) -> None:
@@ -372,7 +427,27 @@ class Replier:
         return result
 
     async def complete(self, system: str, prompt: str) -> str:
-        """One plain completion, no tools, no history (used by the research agent)."""
+        """One plain completion, no tools, no history (used by the research agent).
+
+        Research is deep work by definition, so it goes to the deep brain whenever there is one.
+        """
+        if self.claude is not None:
+            try:
+                async with self.claude.messages.stream(
+                    model=DEEP_MODEL,
+                    max_tokens=DEEP_TOKENS,
+                    system=system,
+                    messages=[{"role": "user", "content": prompt}],
+                    **DEEP_THINKING,
+                ) as stream:
+                    msg = await stream.get_final_message()
+                return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+            except Exception as e:
+                # Out of credit, key revoked, Anthropic down: research still gets done, by the
+                # quick brain, rather than not at all.
+                if not self.online or self.anthropic is self.claude:
+                    raise
+                log.warning("deep brain failed (%s); researching with %s instead", str(e)[:160], self.model)
         if self.anthropic:
             msg = await self.anthropic.messages.create(
                 model=self.model, max_tokens=900, system=system, messages=[{"role": "user", "content": prompt}]
@@ -390,7 +465,7 @@ class Replier:
     @property
     def can_see(self) -> bool:
         """Is there a model behind this provider that can take an image?"""
-        return bool(self.anthropic) or self.provider in ("groq", "openai")
+        return bool(self.claude) or self.provider in ("groq", "openai")
 
     async def look(self, system: str, prompt: str, img: bytes, media: str = "image/jpeg") -> str:
         """One look at an image: no tools, no history, no memory of it afterwards.
@@ -399,9 +474,11 @@ class Replier:
         those frames belong in the conversation the boss can hear played back to him.
         """
         b64 = base64.b64encode(img).decode()
-        if self.anthropic:
-            msg = await self.anthropic.messages.create(
-                model=self.model,
+        claude = self.claude if (VISION == "claude" or self.provider == "anthropic") else None
+        if claude:
+            sonnet = VISION_MODEL if VISION == "claude" else self.model
+            msg = await claude.messages.create(
+                model=sonnet,
                 max_tokens=VISION_TOKENS,
                 system=system,
                 messages=[
@@ -413,7 +490,7 @@ class Replier:
                         ],
                     }
                 ],
-                **NO_THINKING,
+                **(VISION_THINKING if sonnet == VISION_MODEL else NO_THINKING),
             )
             return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
         model = GROQ_VISION if self.provider == "groq" else self.model
@@ -467,8 +544,110 @@ class Replier:
                 messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
         return "Done, boss."
 
+    async def _chat_stream(self, body: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        """_chat(), streamed: yields each parsed server-sent chunk.
+
+        The fallback works exactly as in _chat(), because a limited model says so in the status
+        line, before the first chunk. Once a model has started answering it is kept: switching
+        mid-reply would have him say half of one answer and then all of another.
+        """
+        now = time.monotonic()
+        waits: list[float] = []
+        for model in self._chain():
+            until = self._cooldown.get(model, 0)
+            if until > now:
+                waits.append(until - now)
+                continue
+            b = dict(body, model=model, stream=True)
+            b.pop("reasoning_effort", None)
+            if "gpt-oss" in model:
+                b["reasoning_effort"] = "low"
+            async with self.http.stream(
+                "POST", f"{self.base}/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, json=b
+            ) as r:
+                if r.status_code != 200:
+                    await r.aread()
+                    if r.status_code == 429 or (r.status_code in (400, 404) and model != self.model and "model" in r.text.lower()):
+                        wait = _retry_after(r) if r.status_code == 429 else 3600.0
+                        self._cooldown[model] = now + wait
+                        waits.append(wait)
+                        log.warning("%s limited (%s), resting it %.0fs; trying the next model", model, r.status_code, wait)
+                        continue
+                    r.raise_for_status()
+                if model != self.model:
+                    log.info("answering with fallback model %s", model)
+                async for line in r.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        return
+                    try:
+                        yield json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                return
+        raise AllLimited(min(waits) if waits else 60.0)
+
+    async def _openai_stream(self, text: str) -> AsyncIterator[str]:
+        """_openai_compatible(), handing text over as it is generated so his voice starts early."""
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": self.system_prompt()},
+            *self.history,
+            {"role": "user", "content": text},
+        ]
+        tools = [{"type": "function", "function": t} for t in self.tools]
+        for _ in range(MAX_TOOL_ROUNDS):
+            body: dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "max_tokens": VOICE_TOKENS,
+                "temperature": 0.7,
+                "tools": tools,
+                "tool_choice": "auto",
+            }
+            content = ""
+            calls: dict[int, dict[str, Any]] = {}
+            async for chunk in self._chat_stream(body):
+                for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content")
+                    if piece:
+                        content += piece
+                        yield piece
+                    for tc in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(
+                            int(tc.get("index", len(calls))),
+                            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                        )
+                        if tc.get("id"):
+                            slot["id"] = tc["id"]
+                        fn = tc.get("function") or {}
+                        slot["function"]["name"] += fn.get("name") or ""
+                        slot["function"]["arguments"] += fn.get("arguments") or ""
+            if not calls:
+                return
+            ordered = [calls[i] for i in sorted(calls)]
+            messages.append({"role": "assistant", "content": content, "tool_calls": ordered})
+            for call in ordered:
+                fn = call["function"]
+                try:
+                    args = json.loads(fn["arguments"] or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                result = await self.run_tool(fn["name"], args)
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+            if content and not content.endswith((" ", "\n")):
+                yield " "  # keep a sentence said before a tool call apart from what follows it
+
     # ── Anthropic ──
-    async def _anthropic(self, text: str) -> str:
+    @staticmethod
+    def _how(deep: bool) -> tuple[int, int, dict[str, Any]]:
+        """(max_tokens, tool rounds, thinking settings) for a quick or a deep turn."""
+        return (DEEP_TOKENS, DEEP_TOOL_ROUNDS, DEEP_THINKING) if deep else (VOICE_TOKENS, MAX_TOOL_ROUNDS, NO_THINKING)
+
+    async def _anthropic(self, text: str, client: Any, model: str, deep: bool = False) -> str:
+        max_tokens, rounds, thinking = self._how(deep)
         messages: list[dict[str, Any]] = [*self.history, {"role": "user", "content": text}]
         tools = [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]} for t in self.tools]
         # Build the system prompt once and reuse it for every round. It carries the current time
@@ -476,10 +655,11 @@ class Replier:
         # prefix: if a tool runs across a minute boundary, a rebuilt prompt invalidates it and the
         # whole turn comes back as a 400.
         system = self.system_blocks()
-        for _ in range(MAX_TOOL_ROUNDS):
-            msg = await self.anthropic.messages.create(  # type: ignore[union-attr]
-                model=self.model, max_tokens=VOICE_TOKENS, system=system, messages=messages, tools=tools, **NO_THINKING
-            )
+        for _ in range(rounds):
+            async with client.messages.stream(
+                model=model, max_tokens=max_tokens, system=system, messages=messages, tools=tools, **thinking
+            ) as stream:
+                msg = await stream.get_final_message()
             uses = [b for b in msg.content if getattr(b, "type", "") == "tool_use"]
             if not uses:
                 return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
@@ -492,7 +672,7 @@ class Replier:
             messages.append({"role": "user", "content": results})
         return "Done, boss."
 
-    async def _anthropic_stream(self, text: str) -> AsyncIterator[str]:
+    async def _anthropic_stream(self, text: str, client: Any, model: str, deep: bool = False) -> AsyncIterator[str]:
         """_anthropic(), yielding text as it is generated.
 
         Text that arrives before a tool call is yielded too, rather than held back: hearing
@@ -500,10 +680,11 @@ class Replier:
         """
         messages: list[dict[str, Any]] = [*self.history, {"role": "user", "content": text}]
         tools = [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]} for t in self.tools]
+        max_tokens, rounds, thinking = self._how(deep)
         system = self.system_blocks()  # once per turn, for the reason given in _anthropic()
-        for _ in range(MAX_TOOL_ROUNDS):
-            async with self.anthropic.messages.stream(  # type: ignore[union-attr]
-                model=self.model, max_tokens=VOICE_TOKENS, system=system, messages=messages, tools=tools, **NO_THINKING
+        for _ in range(rounds):
+            async with client.messages.stream(
+                model=model, max_tokens=max_tokens, system=system, messages=messages, tools=tools, **thinking
             ) as stream:
                 async for ev in stream:
                     if ev.type == "content_block_delta" and getattr(ev.delta, "type", "") == "text_delta":
@@ -525,7 +706,9 @@ def resolve_provider(provider: str, anthropic_key: str | None, groq_key: str | N
     provider = (provider or "auto").lower()
     have = {"anthropic": bool(anthropic_key), "groq": bool(groq_key), "openai": bool(openai_key)}
     if provider == "auto":
-        for p in ("anthropic", "groq", "openai"):
+        # Groq first: it is free and quick, which is what an everyday voice turn wants. Claude,
+        # when its key is set, is kept back as the deep brain rather than spent on small talk.
+        for p in ("groq", "anthropic", "openai"):
             if have[p]:
                 return p
         return "none"
@@ -559,5 +742,5 @@ def fallback(text: str) -> str:
     if "how are you" in t:
         return "Running clean, boss. All systems up."
     if "your name" in t or "who are you" in t:
-        return "I'm the Boogeyman. Your personal intelligence."
+        return "I'm Apex. Your personal intelligence."
     return f"I heard you say: {text}. Give me a brain key and I'll do more than repeat you."

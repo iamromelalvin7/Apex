@@ -8,7 +8,7 @@ grid a change moves, and that has to be the same number on every machine.
 import io
 import os
 
-os.environ["BOOGEYMAN_VOICE"] = "0"
+os.environ["APEX_VOICE"] = "0"
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402

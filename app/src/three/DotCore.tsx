@@ -161,7 +161,7 @@ export default function DotCore({ live, mouse }: { live: React.RefObject<CoreLiv
       {/* Hot core at the centre */}
       <mesh>
         <sphereGeometry args={[0.07, 16, 16]} />
-        <meshBasicMaterial color="#ff4a1c" toneMapped={false} />
+        <meshBasicMaterial color="#19c9f6" toneMapped={false} />
       </mesh>
     </group>
   )

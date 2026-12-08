@@ -4,7 +4,19 @@ function pad(n: number) {
   return n.toString().padStart(2, '0')
 }
 
-export default function HudFrame({ connected, startedAt }: { connected: boolean; startedAt: number }) {
+export default function HudFrame({
+  connected,
+  startedAt,
+  deep = false,
+  persona,
+}: {
+  connected: boolean
+  startedAt: number
+  /** Deep mode: the Claude brain is answering. */
+  deep?: boolean
+  /** The personality preset's display name. */
+  persona?: string
+}) {
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000)
@@ -22,12 +34,19 @@ export default function HudFrame({ connected, startedAt }: { connected: boolean;
       <span className="corner br" />
 
       <div className="top-left">
-        <div className="brand">THE BOOGEYMAN</div>
+        <div className="brand">APEX</div>
         <div className="brand-sub">PERSONAL INTELLIGENCE</div>
         <div className="sub">
           <i className={`pip ${connected ? 'acc' : 'off'}`} />
           {connected ? 'All systems operational' : 'Brain link down'}
         </div>
+        {connected && (
+          <div className="sub">
+            <i className={`pip ${deep ? 'acc' : 'off'}`} />
+            {deep ? 'DEEP BRAIN' : 'QUICK BRAIN'}
+            {persona ? ` · ${persona.toUpperCase()}` : ''}
+          </div>
+        )}
       </div>
 
       <div className="top-right">

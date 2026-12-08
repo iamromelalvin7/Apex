@@ -6,8 +6,8 @@ import os
 import tempfile
 from types import SimpleNamespace
 
-os.environ["BOOGEYMAN_VOICE"] = "0"
-os.environ.setdefault("BOOGEYMAN_WORKSPACE", tempfile.mkdtemp())
+os.environ["APEX_VOICE"] = "0"
+os.environ.setdefault("APEX_WORKSPACE", tempfile.mkdtemp())
 
 import pytest  # noqa: E402
 from anthropic.types import TextBlock, ToolUseBlock  # noqa: E402
@@ -180,7 +180,7 @@ def test_coordinates_scale_back_to_the_real_screen():
 
 
 @pytest.mark.parametrize("said,stops", [
-    ("stop", True), ("kay stop", True), ("hands off", True), ("stop it", True),
+    ("stop", True), ("apex stop", True), ("hey apex, stop", True), ("hands off", True), ("stop it", True),
     ("stop the music", False), ("stop playing", False), ("stopwatch", False),
 ])
 def test_what_counts_as_stop(said, stops):

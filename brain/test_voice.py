@@ -3,10 +3,10 @@
 import os
 import tempfile
 
-os.environ["BOOGEYMAN_VOICE"] = "0"
+os.environ["APEX_VOICE"] = "0"
 for _k in ("ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "GROQ_API_KEY", "GROK_API_KEY", "LLM_API_KEY"):
     os.environ[_k] = ""
-os.environ.setdefault("BOOGEYMAN_DATA", tempfile.mkdtemp())
+os.environ.setdefault("APEX_DATA", tempfile.mkdtemp())
 
 import asyncio
 
@@ -90,7 +90,7 @@ def no_wake(monkeypatch):
     The tests that use this are about the mechanics of a turn - hearing, replying, speaking,
     being interrupted and resuming. The wake word answers a separate question, which is whether
     a turn should happen at all, and it is on by default. Mixing the two would mean every one of
-    these had to say "kay" first to test something the wake word has nothing to do with.
+    these had to say "apex" first to test something the wake word has nothing to do with.
     """
     monkeypatch.setattr(wake, "ON", False)
 
@@ -221,7 +221,9 @@ def test_provider_resolution():
     from reply import resolve_provider
 
     assert resolve_provider("auto", None, None, None) == "none"
-    assert resolve_provider("auto", "a", "g", None) == "anthropic"
+    # Groq first: Claude is kept back as the deep brain rather than spent on small talk.
+    assert resolve_provider("auto", "a", "g", None) == "groq"
+    assert resolve_provider("auto", "a", None, None) == "anthropic"
     assert resolve_provider("auto", None, "g", None) == "groq"
     assert resolve_provider("groq", None, None, None) == "none"
 
@@ -258,7 +260,7 @@ def test_tool_loop_remembers_and_persists():
     again = Memory(mem.path)
     assert again.facts[0]["text"] == "The boss loves jollof." and again.history[-1]["content"] == "Noted, boss."
     r2 = Replier("groq", None, groq_key="k", memory=again)
-    assert "The boss loves jollof." in r2.system_prompt() and "Ghanaian Pidgin" in r2.system_prompt()
+    assert "The boss loves jollof." in r2.system_prompt() and "# Personality: Noir" in r2.system_prompt()
     assert again.forget("jollof") and not Memory(mem.path).facts
 
 
@@ -284,7 +286,7 @@ def test_shutdown_commands():
     assert action == "shutdown" and "care" in say.lower()
     # "now" skips the question.
     assert c.handle("Shut down now")[1] == "shutdown"
-    assert c.handle("Boogeyman, turn yourself off immediately!")[1] == "shutdown"
+    assert c.handle("Apex, turn yourself off immediately!")[1] == "shutdown"
     # "no" cancels.
     c.handle("Can you shut down?")
     assert c.handle("No, stay")[1] is None and c.pending_since is None
@@ -305,7 +307,7 @@ def test_more_shutdown_phrasing_and_ui_commands():
     from commands import Commands
 
     c = Commands()
-    for phrase in ["Shut it down", "Boogeyman, go to sleep", "close yourself", "power down", "turn yourself off", "quit"]:
+    for phrase in ["Shut it down", "Apex, go to sleep", "close yourself", "power down", "turn yourself off", "quit"]:
         c.pending_since = None
         out = c.handle(phrase)
         assert out and out[1] is None and "?" in out[0], phrase
@@ -405,7 +407,7 @@ def test_llm_can_shut_down():
         r.provider, r.key, r.base = "groq", "k", "https://api.groq.com/openai/v1"
         r.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         r.memory = tmp_memory()
-        assert asyncio.run(main.think("Boogeyman, I'm tired of you, disappear for the day")) == "Later, boss."
+        assert asyncio.run(main.think("Apex, I'm tired of you, disappear for the day")) == "Later, boss."
         assert main.state["action"] == "shutdown"
         assert any(t["function"]["name"] == "shutdown" for t in calls[0]["tools"])
     finally:
@@ -572,7 +574,7 @@ def test_devil_mode_commands():
     assert c.handle("exit work mode")[1] == "normal"
 
 
-# ── memory must survive non-ASCII speech (Pidgin, Thai, emoji, smart quotes) ──
+# ── memory must survive non-ASCII speech (accents, Thai, emoji, smart quotes) ──
 def test_memory_round_trips_non_ascii():
     """cp1252 is the Windows locale codec and cannot encode these; UTF-8 must be explicit."""
     import tempfile as tf
@@ -581,13 +583,13 @@ def test_memory_round_trips_non_ascii():
     from memory import Memory
 
     m = Memory(P(tf.mkdtemp()) / "memory.json")
-    hard = "เพลงใน Tone up — chale, e dey bee 🔥 “smart quotes” café"
-    m.add_turn(hard, "I dey feel you, boss — 100%")
+    hard = "เพลงใน Tone up — señor, très bien 🔥 “smart quotes” café"
+    m.add_turn(hard, "Understood, boss — 100%")
     m.remember("The boss listens to เพลงไทย")
 
     again = Memory(m.path)
     assert again.history[0]["content"] == hard
-    assert again.history[1]["content"] == "I dey feel you, boss — 100%"
+    assert again.history[1]["content"] == "Understood, boss — 100%"
     assert any("เพลงไทย" in f["text"] for f in again.facts)
 
 
@@ -743,9 +745,9 @@ def test_the_three_things_he_can_do_with_what_he_heard(monkeypatch):
     monkeypatch.setattr(wake, "ON", True)
     monkeypatch.setattr(wake, "FOLLOWUP", 0.0)
     loop = a_loop()
-    assert loop.addressed("kay how far") == ("how far", True)
+    assert loop.addressed("apex how are you") == ("how are you", True)
     assert loop.addressed("open spotify") == ("open spotify", False)
-    assert loop.addressed("how far boss") == (None, False)
+    assert loop.addressed("how are you boss") == (None, False)
 
 
 def test_dropped_speech_never_reaches_the_brain(monkeypatch):
@@ -803,7 +805,7 @@ def test_without_a_follow_up_window_every_sentence_needs_the_word(monkeypatch):
     monkeypatch.setattr(wake, "ON", True)
     monkeypatch.setattr(wake, "FOLLOWUP", 0.0)
     loop = a_loop()
-    assert loop.addressed("kay what is the capital of France")[1] is True
+    assert loop.addressed("apex what is the capital of France")[1] is True
     assert loop.addressed("and what about Germany") == (None, False)
 
 
@@ -811,14 +813,14 @@ def test_a_follow_up_window_lets_a_conversation_run(monkeypatch):
     monkeypatch.setattr(wake, "ON", True)
     monkeypatch.setattr(wake, "FOLLOWUP", 30.0)
     loop = a_loop()
-    assert loop.addressed("kay what is the capital of France")[1] is True
+    assert loop.addressed("apex what is the capital of France")[1] is True
     assert loop.addressed("and what about Germany") == ("and what about Germany", True)
 
 
 def test_wake_off_means_he_answers_everything_as_before(monkeypatch):
     monkeypatch.setattr(wake, "ON", False)
     loop = a_loop()
-    assert loop.addressed("how far boss") == ("how far boss", True)
+    assert loop.addressed("how are you boss") == ("how are you boss", True)
 
 
 def test_hush_leaves_nothing_to_continue():
@@ -836,7 +838,7 @@ def test_hush_leaves_nothing_to_continue():
     assert loop.unsaid is None
 
 
-def test_hush_on_a_silent_boogeyman_does_nothing():
+def test_hush_on_a_silent_apex_does_nothing():
     loop = a_loop()
     loop.unsaid = "something you cut off yourself"
     asyncio.run(loop.hush())

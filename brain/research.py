@@ -177,7 +177,7 @@ class Research:
             try:
                 out = parse_json(
                     await self.complete(
-                        "You are the Boogeyman's research analyst. Use only the sources. Reply with JSON only.",
+                        "You are Apex's research analyst. Use only the sources. Reply with JSON only.",
                         f'Request: "{query}"\n\nSources:\n' + "\n\n".join(lines) + "\n\n"
                         'Return {"findings": ["up to 6 short factual bullets, each ending with [n] citations"], '
                         '"summary": "2 to 4 spoken sentences for the boss, no citations, no lists", '

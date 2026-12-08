@@ -1,7 +1,7 @@
 """Long-term memory: facts about the boss + recent conversation, persisted on disk.
 
-Stored at $BOOGEYMAN_DATA (default ~/.local/share/boogeyman)/memory.json, outside the repo,
-so it never gets committed.
+Stored at $APEX_DATA/memory.json - by default the Apex folder in %LOCALAPPDATA% on Windows,
+~/.local/share/apex elsewhere - outside the repo, so it never gets committed.
 """
 
 from __future__ import annotations
@@ -22,10 +22,11 @@ MAX_FACTS = 300
 
 
 def data_dir() -> Path:
-    base = os.environ.get("BOOGEYMAN_DATA") or os.path.join(
-        os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "boogeyman"
-    )
-    return Path(base)
+    if base := os.environ.get("APEX_DATA"):
+        return Path(base).expanduser()
+    if os.name == "nt" and (local := os.environ.get("LOCALAPPDATA")):
+        return Path(local) / "Apex"  # next to his voices, where Windows apps keep their data
+    return Path(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")) / "apex"
 
 
 def now() -> str:

@@ -6,7 +6,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
   {
     title: 'TALK',
     items: [
-      ['"Hello" / anything', 'Just talk. He answers in voice, with a bit of Pidgin.'],
+      ['"Apex, …" / anything', 'Start with "Apex" and he answers out loud.'],
       ['"Remember that …"', 'Saves a fact about you for every future chat.'],
       ['"Forget …"', 'Removes a saved fact.'],
       ['"Clear our conversation"', 'Wipes chat history (facts stay).'],
@@ -18,6 +18,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
     items: [
       ["\"Let's get to work\"", 'Opens the workspace.'],
       ['"Research …" / "Look up …"', 'Plans, searches the web, reads, then reports.'],
+      ['"Deep mode" / "exit deep mode"', 'Claude takes over for hard thinking, then back to the quick brain.'],
       ['"Back to the normal screen"', 'Closes the workspace. Also "exit work mode", "go home".'],
     ],
   },
@@ -28,6 +29,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
       ['"Sea background" / "Nebula"', 'Pick one by name.'],
       ['"Background off" / "on"', 'Plain dark or video.'],
       ['"Devil mode" / "stand down"', 'Visor, red, the eye.'],
+      ['"Operator mode" / "be my butler"', 'Switch personality. "What personalities do you have?" lists them.'],
       ['"What can you do?"', 'Shows this card.'],
     ],
   },

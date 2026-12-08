@@ -75,7 +75,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![send_to_brain, brain_status, quit_app, ui_log, stats::system_stats])
         .build(tauri::generate_context!())
-        .expect("error while building the Boogeyman")
+        .expect("error while building Apex")
         .run(|app, event| {
             if let RunEvent::Exit = event
                 && let Some(mut child) = app.state::<Sidecar>().0.lock().unwrap().take()

@@ -7,9 +7,9 @@ use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-/// Where the brain lives. Override with BOOGEYMAN_BRAIN_DIR; defaults to <repo>/brain in dev.
+/// Where the brain lives. Override with APEX_BRAIN_DIR; defaults to <repo>/brain in dev.
 fn brain_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("BOOGEYMAN_BRAIN_DIR") {
+    if let Ok(dir) = std::env::var("APEX_BRAIN_DIR") {
         return PathBuf::from(dir);
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../brain")
@@ -18,7 +18,7 @@ fn brain_dir() -> PathBuf {
 /// Prefer the brain's own virtualenv, fall back to the system interpreter.
 /// Virtualenvs differ by platform: POSIX puts it in bin/python, Windows in Scripts/python.exe.
 fn python_bin(dir: &Path) -> PathBuf {
-    if let Ok(py) = std::env::var("BOOGEYMAN_PYTHON") {
+    if let Ok(py) = std::env::var("APEX_PYTHON") {
         return PathBuf::from(py);
     }
     let venv = if cfg!(windows) {
@@ -62,7 +62,7 @@ pub fn spawn(port: u16) -> std::io::Result<Child> {
     let mut child = cmd
         .arg("main.py")
         .current_dir(&dir)
-        .env("BOOGEYMAN_BRAIN_PORT", port.to_string())
+        .env("APEX_BRAIN_PORT", port.to_string())
         .env("PYTHONUNBUFFERED", "1")
         // Python would otherwise encode stdout/stderr with the locale codec (cp1252 on Windows),
         // which mangles Pidgin, Thai and emoji in the log lines we forward to the terminal.

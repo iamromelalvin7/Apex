@@ -27,10 +27,10 @@ from pathlib import Path
 
 log = logging.getLogger("brain.terminal")
 
-TIMEOUT = float(os.environ.get("BOOGEYMAN_TERMINAL_TIMEOUT", "60"))
+TIMEOUT = float(os.environ.get("APEX_TERMINAL_TIMEOUT", "60"))
 MAX_OUTPUT = 3000  # characters of output handed back to the model
 ARM_WINDOW = 90.0  # seconds an armed command stays ready for the boss's yes
-ON = os.environ.get("BOOGEYMAN_TERMINAL", "1").lower() not in ("0", "off", "false", "no")
+ON = os.environ.get("APEX_TERMINAL", "1").lower() not in ("0", "off", "false", "no")
 
 
 class Refused(Exception):
@@ -157,7 +157,7 @@ def _run(cmd: str) -> str:
 
 def run_command(command: str, confirmed: bool = False) -> str:
     if not ON:
-        raise Refused("terminal access is switched off (BOOGEYMAN_TERMINAL=0)")
+        raise Refused("terminal access is switched off (APEX_TERMINAL=0)")
     cmd = check(command)
     if is_read_only(cmd):
         return _run(cmd)

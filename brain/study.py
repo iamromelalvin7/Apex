@@ -42,14 +42,14 @@ import eyes
 
 log = logging.getLogger("brain.study")
 
-POLL = float(os.environ.get("BOOGEYMAN_STUDY_POLL", "0.15"))  # seconds between senses
+POLL = float(os.environ.get("APEX_STUDY_POLL", "0.15"))  # seconds between senses
 # Deliberately tiny: a quiz app swapping the question inside an identical layout only moves
 # the fingerprint by about 0.0016, while a blinking caret moves it 0.00003. See eyes.drift()
 # for the measurements this sits between. Set it too high - 0.010 was the first guess - and he
 # silently never notices the next question, which is the one failure that looks like success.
-MOVED = float(os.environ.get("BOOGEYMAN_STUDY_MOVED", "0.0005"))
-SETTLE = int(os.environ.get("BOOGEYMAN_STUDY_SETTLE", "2"))  # still senses before he reads
-COOLDOWN = float(os.environ.get("BOOGEYMAN_STUDY_COOLDOWN", "0.6"))  # floor between looks
+MOVED = float(os.environ.get("APEX_STUDY_MOVED", "0.0005"))
+SETTLE = int(os.environ.get("APEX_STUDY_SETTLE", "2"))  # still senses before he reads
+COOLDOWN = float(os.environ.get("APEX_STUDY_COOLDOWN", "0.6"))  # floor between looks
 # While he is talking, his own captions move the very screen he is watching, so the bar for
 # "that was the page, not me" goes up by this much. It deliberately does not go up far. A
 # question swapped inside the same layout drifts about 0.0016, so at 2x the default MOVED the
@@ -60,14 +60,14 @@ COOLDOWN = float(os.environ.get("BOOGEYMAN_STUDY_COOLDOWN", "0.6"))  # floor bet
 # Being too eager costs a look and no words, because the dedup catches it; being too deaf costs
 # the thing the boss actually asked for. So it leans eager, and _watch() looks once more the
 # moment he stops talking as the backstop for getting it wrong.
-SPEAKING = float(os.environ.get("BOOGEYMAN_STUDY_SPEAKING", "2.0"))
+SPEAKING = float(os.environ.get("APEX_STUDY_SPEAKING", "2.0"))
 # The safety net. Drift notices a changed question because the new words carry a different
 # amount of ink, but two questions can happen to carry the same: measured on rendered pages,
 # a line of text replaced by one of equal length drifts 0.00018 and a single changed option
 # 0.00033, both under MOVED. Those would be missed in silence, which is the one failure that
 # looks exactly like working. So he looks anyway this often, and the dedup keeps him quiet
 # unless the question really did move on.
-SWEEP = float(os.environ.get("BOOGEYMAN_STUDY_SWEEP", "30"))
+SWEEP = float(os.environ.get("APEX_STUDY_SWEEP", "30"))
 BACKOFF = 5.0  # pause after a failed look, so a dead key doesn't spin the loop
 RETRIES = 3  # attempts at the same screen before he waits for it to change on its own
 

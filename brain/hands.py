@@ -1,4 +1,4 @@
-"""The Boogeyman's hands: apps, links, files and documents, music, and the raw mouse and keyboard.
+"""Apex's hands: apps, links, files and documents, music, and the raw mouse and keyboard.
 
 The raw mouse and keyboard functions (click, press_combo, type_raw...) are only called by the
 take-control loop in control.py, which looks at the screen before every action. The chat brain
@@ -7,13 +7,13 @@ never gets a "click at x,y" tool of its own: it would be clicking blind.
 He hears you through a microphone and decides with a language model, so both of those can be
 wrong. Three rules keep a mis-heard sentence from doing real damage:
 
-  1. File work is confined to one workspace folder (BOOGEYMAN_WORKSPACE, default ~/Boogeyman).
+  1. File work is confined to one workspace folder (APEX_WORKSPACE, default ~/Apex).
      Anything that resolves outside it is refused, symlinks included.
   2. Deleting is two-step and the gate is enforced here, not in the prompt: the first call only
      arms it and hands back the question to ask. The real delete needs a second call for the
      same path within ARM_WINDOW seconds, and moves the file into .trash instead of destroying
      it, so "undo" is always possible.
-  3. Closing an app refuses anything protected: the shell, the desktop, and the Boogeyman itself.
+  3. Closing an app refuses anything protected: the shell, the desktop, and Apex itself.
 
 Opening never goes through a shell, so nothing the model says can be parsed as shell syntax.
 """
@@ -65,9 +65,9 @@ ALIASES: dict[str, dict[str, str]] = {
 PROTECTED = {
     "explorer.exe", "winlogon.exe", "csrss.exe", "services.exe", "lsass.exe", "smss.exe",
     "wininit.exe", "svchost.exe", "dwm.exe", "taskmgr.exe", "system", "registry", "memory compression",
-    "boogeyman.exe", "python.exe", "pythonw.exe", "node.exe",
+    "apex.exe", "python.exe", "pythonw.exe", "node.exe",
     "systemd", "init", "gnome-shell", "xorg", "wayland", "pulseaudio", "pipewire",
-    "boogeyman", "python3", "node",
+    "apex", "python3", "node",
 }
 
 # Compare without the extension, so "explorer" is as protected as "explorer.exe".
@@ -87,7 +87,7 @@ def aliases() -> dict[str, str]:
 
 # ── the workspace ──
 def workspace() -> Path:
-    base = os.environ.get("BOOGEYMAN_WORKSPACE") or (Path.home() / "Boogeyman")
+    base = os.environ.get("APEX_WORKSPACE") or (Path.home() / "Apex")
     ws = Path(base).expanduser()
     ws.mkdir(parents=True, exist_ok=True)
     return ws.resolve()
@@ -526,7 +526,7 @@ def focused_window() -> str:
 
 
 def _looks_like_us(title: str) -> bool:
-    return "boogeyman" in title.lower()
+    return "apex" in title.lower()
 
 
 # target -> when it was armed
@@ -544,7 +544,7 @@ def type_text(text: str, confirmed: bool = False, press_enter: bool = False) -> 
 
     where = focused_window()
     if _looks_like_us(where):
-        raise Unsafe("the Boogeyman's own window is focused; give the other window focus first")
+        raise Unsafe("Apex's own window is focused; give the other window focus first")
 
     key = body
     fresh = time.monotonic() - _armed_typing.get(key, 0.0) < ARM_WINDOW

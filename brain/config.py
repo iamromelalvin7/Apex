@@ -40,7 +40,7 @@ def load() -> Settings:
         groq_key=os.environ.get("GROQ_API_KEY") or os.environ.get("GROK_API_KEY") or None,
         openai_key=os.environ.get("LLM_API_KEY") or None,
         openai_base=os.environ.get("LLM_BASE_URL") or None,
-        model=os.environ.get("LLM_MODEL") or os.environ.get("BOOGEYMAN_MODEL") or None,
+        model=os.environ.get("LLM_MODEL") or os.environ.get("APEX_MODEL") or None,
         elevenlabs_key=os.environ.get("ELEVENLABS_API_KEY") or None,
         # Brian: deep, resonant premade voice. Swap for any voice id in your ElevenLabs account.
         voice_id=os.environ.get("ELEVENLABS_VOICE_ID", "nPczCjzI2devNBz1zQrb"),
@@ -48,10 +48,10 @@ def load() -> Settings:
         devil_voice_id=os.environ.get("ELEVENLABS_DEVIL_VOICE_ID") or None,
         tts_model=os.environ.get("ELEVENLABS_TTS_MODEL", "eleven_flash_v2_5"),
         stt_model=os.environ.get("ELEVENLABS_STT_MODEL", "scribe_v2"),
-        mic_device=os.environ.get("BOOGEYMAN_MIC") or None,
-        voice_enabled=os.environ.get("BOOGEYMAN_VOICE", "1") != "0",
+        mic_device=os.environ.get("APEX_MIC") or None,
+        voice_enabled=os.environ.get("APEX_VOICE", "1") != "0",
         # auto = ElevenLabs when its key is set (falling back to the free stack the moment it
         # refuses), otherwise straight to free. Force one with "elevenlabs", "edge" or "groq".
-        tts_provider=os.environ.get("BOOGEYMAN_TTS", "auto").lower(),
-        stt_provider=os.environ.get("BOOGEYMAN_STT", "auto").lower(),
+        tts_provider=os.environ.get("APEX_TTS", "auto").lower(),
+        stt_provider=os.environ.get("APEX_STT", "auto").lower(),
     )

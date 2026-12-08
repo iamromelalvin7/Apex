@@ -1,7 +1,7 @@
-"""The Boogeyman's brain.
+"""Apex's brain.
 
 Spawned by the Rust core on app start. Rust tells us which port to use via the
-BOOGEYMAN_BRAIN_PORT env var and connects to ws://127.0.0.1:<port>/ws.
+APEX_BRAIN_PORT env var and connects to ws://127.0.0.1:<port>/ws.
 
 Every message, in both directions, has the same shape (see shared/messages.md):
     {"id": "<uuid>", "type": "<kind>", "payload": {...}}
@@ -33,6 +33,7 @@ from control import STOP as CONTROL_STOP
 from control import Control
 from commands import Commands
 from memory import Memory
+from personality import PRESETS, Personality, catalogue
 from reply import Replier
 from research import Research
 from study import Study
@@ -64,6 +65,9 @@ class Hub:
                 self.clients.pop(ws, None)
 
     async def emit(self, msg_type: str, payload: dict[str, Any]) -> None:
+        if msg_type == "voice.reply" and isinstance(payload.get("text"), str):
+            # Captions say what he says: in the current personality's form of address.
+            payload = dict(payload, text=personality.addressed(payload["text"]))
         for ws in list(self.clients):
             await self.send(ws, make_message("", msg_type, payload))
 
@@ -71,6 +75,7 @@ class Hub:
 hub = Hub()
 settings = config.load()
 memory = Memory()
+personality = Personality()
 
 
 async def push_memory() -> None:
@@ -86,8 +91,9 @@ replier = Replier(
     openai_base=settings.openai_base,
     memory=memory,
     on_memory=push_memory,
+    personality=personality,
 )
-commands = Commands()
+commands = Commands(deep_ok=lambda: replier.can_go_deep)
 state: dict[str, Any] = {"greeted": False, "capabilities": {}, "action": None, "devil": False, "tts": None, "edge": None, "ears": None}
 # Study mode. `voice` is built further down (it needs think(), which needs this), so the two
 # hooks into it are lambdas: both are resolved when he actually speaks, by which time it exists.
@@ -105,6 +111,34 @@ ORPHEUS_NOTE = (
     "loss: measured head to head, Orpheus starts about 600ms sooner but then talks 1.43s "
     "longer, and its speed parameter is ignored, so Edge wins by roughly 800ms a reply."
 )
+
+
+async def set_deep(on: bool) -> str:
+    """Deep mode: every turn goes to the deep brain (Claude) until it is turned off."""
+    if on and not replier.can_go_deep:
+        return "Deep mode needs ANTHROPIC_API_KEY in the env file; staying on the quick brain."
+    replier.deep = on
+    state["capabilities"]["brain"] = replier.brain
+    await hub.emit("ui.brain", {"deep": on, "brain": replier.brain})
+    log.info("deep mode %s (%s)", "on" if on else "off", replier.brain)
+    return f"Deep mode is {'on' if on else 'off'}: you are now {replier.brain}."
+
+
+async def set_personality(name: str) -> str:
+    """Switch the preset, and the voice with it, so the confirmation is said in the new one."""
+    preset = personality.set(name)
+    if preset is None:
+        return "Unknown personality. Choose one of:\n" + catalogue()
+    tts = state.get("tts")
+    for t in (tts, getattr(tts, "primary", None), getattr(tts, "backup", None)):
+        if t is not None and hasattr(t, "set_voice"):
+            t.set_voice(personality.voice, personality.speed)
+            spawn(t.warm())  # a new accent loads a new pipeline; do it now, not mid-sentence
+    state["capabilities"]["personality"] = preset.key
+    if tts is not None:
+        state["capabilities"]["tts"] = getattr(tts, "label", state["capabilities"].get("tts"))
+    await hub.emit("ui.personality", {"key": preset.key, "name": preset.name, "address": personality.address})
+    return f"Personality is now {preset.name}: {preset.summary} Answer in that personality from here on."
 
 
 async def set_devil(on: bool) -> None:
@@ -158,6 +192,12 @@ async def ui_action(action: str | None) -> str | None:
     if action and action.startswith("devil:"):
         await set_devil(action == "devil:on")
         return None
+    if action and action.startswith("deep:"):
+        await set_deep(action == "deep:on")
+        return None
+    if action and action.startswith("persona:"):
+        await set_personality(action[8:])
+        return None
     if action == "help":
         await hub.emit("ui.help", {"show": True})
         return None
@@ -210,6 +250,17 @@ async def study_command(text: str) -> str | None:
 
 
 async def think(text: str) -> str:
+    """_think(), in the current personality's form of address."""
+    return personality.addressed(await _think(text))
+
+
+async def think_stream(text: str) -> AsyncIterator[str]:
+    """_think_stream(), in the current personality's form of address."""
+    async for part in _think_stream(text):
+        yield personality.addressed(part)
+
+
+async def _think(text: str) -> str:
     """Built-in commands first (instant, offline), then the LLM."""
     said = control_command(text)
     if said is not None:
@@ -234,8 +285,8 @@ async def think(text: str) -> str:
     return await replier.reply(text)
 
 
-async def think_stream(text: str) -> AsyncIterator[str]:
-    """think(), handed over in pieces so the voice can start before the brain has finished.
+async def _think_stream(text: str) -> AsyncIterator[str]:
+    """_think(), handed over in pieces so the voice can start before the brain has finished.
 
     The first two tiers answer instantly and have nothing to stream, so they yield once. Only
     the LLM tier benefits, which is also the only one that was ever slow.
@@ -364,7 +415,7 @@ async def tool_research(args: dict[str, Any]) -> str:
 replier.add_tool(
     {
         "name": "shutdown",
-        "description": "Shut yourself down: closes the Boogeyman app completely (not the computer). "
+        "description": "Shut yourself down: closes the Apex app completely (not the computer). "
         "You CAN do this. Use it whenever the boss wants you off, gone, asleep, closed or offline, however he says it. "
         "now=true when he says now/immediately or has already confirmed; now=false asks him to confirm first.",
         "parameters": {
@@ -374,6 +425,29 @@ replier.add_tool(
         },
     },
     tool_shutdown,
+)
+replier.add_tool(
+    {
+        "name": "deep_mode",
+        "description": "Turn deep mode on or off. Deep mode switches your brain to Claude Opus, which is slower and "
+        "costs money but is far stronger: use it for 'deep work', 'deep mode', 'think hard about this', complex "
+        "planning, long documents, analysis and hard problems. on=false for 'exit deep mode' or 'back to the quick brain'.",
+        "parameters": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
+    },
+    lambda args: set_deep(bool(args.get("on", True))),
+)
+replier.add_tool(
+    {
+        "name": "set_personality",
+        "description": "Switch your personality preset (tone, how you address him, and your voice). Use it when he "
+        "asks you to change your personality, attitude or style. The presets:\n" + catalogue(),
+        "parameters": {
+            "type": "object",
+            "properties": {"personality": {"type": "string", "enum": list(PRESETS)}},
+            "required": ["personality"],
+        },
+    },
+    lambda args: set_personality(str(args.get("personality", ""))),
 )
 replier.add_tool(
     {
@@ -845,7 +919,9 @@ async def after_turn() -> None:
         await hub.emit("app.shutdown", {})
 
 
-voice = VoiceLoop(hub.emit, None, None, None, None, think, after_turn=after_turn, reply_stream=think_stream)
+voice = VoiceLoop(
+    hub.emit, None, None, None, None, think, after_turn=after_turn, reply_stream=think_stream, polish=personality.addressed
+)
 tasks: set[asyncio.Task] = set()
 
 
@@ -863,14 +939,14 @@ def setup_voice() -> dict[str, Any]:
     free stack (Edge for the voice, Groq Whisper for the ears) and stays there for the session.
     """
     caps: dict[str, Any] = {
-        "brain": replier.label, "claude": replier.online, "elevenlabs": False,
+        "brain": replier.brain, "deep": replier.can_go_deep, "personality": personality.key, "claude": replier.online, "elevenlabs": False,
         "tts": None, "stt": None, "mic": False, "speaker": False, "notes": [],
         "eyes": eyes.HAVE_EYES and replier.can_see,
         # The word that gets him to answer out loud, or None when he answers anything he hears.
         "wake": wake.WORDS[0] if (wake.ON and wake.WORDS) else None,
     }
     if not settings.voice_enabled:
-        caps["notes"].append("voice disabled (BOOGEYMAN_VOICE=0)")
+        caps["notes"].append("voice disabled (APEX_VOICE=0)")
         return caps
 
     from freevoice import (
@@ -880,7 +956,9 @@ def setup_voice() -> dict[str, Any]:
         FallbackTTS,
         GroqSTT,
         GroqTTS,
+        KokoroTTS,
         PiperTTS,
+        kokoro_installed,
         piper_model,
         voices_dir,
     )
@@ -906,13 +984,20 @@ def setup_voice() -> dict[str, Any]:
     # Edge is the free default. Orpheus was tried as the quicker option and measured slower
     # overall - it starts ~600ms sooner but talks 1.43s longer on the same line, and its speed
     # parameter is silently ignored, so that cannot be tuned out. See GroqTTS for the numbers.
-    # It stays available for anyone who prefers the voice: BOOGEYMAN_TTS=groq.
+    # It stays available for anyone who prefers the voice: APEX_TTS=groq.
     edge = EdgeTTS()
     # Piper runs on this machine, which makes it both the quickest voice and the only one that
     # cannot stall: 140 ms to first audio against Edge's 1439 ms, and no network to time out.
     # Downloading a voice is itself the opt-in, so a voice on disk is enough to prefer it.
+    # Kokoro first: it runs here like Piper, with no network to wait on or time out, and it
+    # sounds far more natural. Each personality has its own Kokoro voice.
     local: Any = None
-    if want_tts in ("auto", "piper"):
+    if want_tts in ("auto", "kokoro"):
+        if kokoro_installed():
+            local = KokoroTTS(personality.voice, personality.speed)
+        elif want_tts == "kokoro":
+            caps["notes"].append("Kokoro isn't installed (pip install kokoro soundfile): using another voice")
+    if local is None and want_tts in ("auto", "piper", "kokoro"):
         model = piper_model()
         if model is not None:
             local = PiperTTS(model)
@@ -921,7 +1006,7 @@ def setup_voice() -> dict[str, Any]:
     free: Any = GroqTTS(settings.groq_key) if (settings.groq_key and want_tts == "groq") else (local or edge)
     if want_tts == "elevenlabs" and el:
         tts: Any = el
-    elif want_tts in ("edge", "groq", "piper") or el is None:
+    elif want_tts in ("edge", "groq", "piper", "kokoro") or el is None:
         tts = edge if want_tts == "edge" else free
         if want_tts == "auto" and local is None:
             caps["notes"].append("no ELEVENLABS_API_KEY: using the free voice")
@@ -1006,6 +1091,8 @@ async def settle_voice() -> None:
         """Edge is the standby for both of the other free voices, for quite different reasons."""
         if getattr(v, "label", "").startswith("piper"):
             return "the Piper voice wouldn't load, so the online Edge voice is being used instead."
+        if getattr(v, "label", "").startswith("kokoro"):
+            return "the Kokoro voice wouldn't load, so the online Edge voice is being used instead."
         return ORPHEUS_NOTE
 
     if hasattr(tts, "backup"):  # FallbackTTS: both ends have to be sound
@@ -1056,7 +1143,7 @@ async def lifespan(_: FastAPI):
         t.cancel()
 
 
-app = FastAPI(title="Boogeyman brain", lifespan=lifespan)
+app = FastAPI(title="Apex brain", lifespan=lifespan)
 
 
 async def handle(message: dict[str, Any]) -> dict[str, Any]:
@@ -1159,7 +1246,7 @@ async def ws(socket: WebSocket) -> None:
 def main() -> None:
     import uvicorn
 
-    port = int(os.environ.get("BOOGEYMAN_BRAIN_PORT", "8765"))
+    port = int(os.environ.get("APEX_BRAIN_PORT", "8765"))
     print(f"[brain] Python {platform.python_version()} listening on 127.0.0.1:{port}", file=sys.stderr, flush=True)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 

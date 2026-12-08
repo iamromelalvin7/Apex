@@ -3,7 +3,7 @@
 import asyncio
 import os
 
-os.environ["BOOGEYMAN_VOICE"] = "0"
+os.environ["APEX_VOICE"] = "0"
 
 import pytest  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -13,12 +13,12 @@ import freevoice as fv  # noqa: E402
 
 # ── cutting a finished reply into pieces ──
 def test_short_reply_is_one_piece():
-    assert fv.chunks("I dey here, boss.") == ["I dey here, boss."]
+    assert fv.chunks("I'm here, boss.") == ["I'm here, boss."]
 
 
 def test_opening_piece_is_cut_short():
     """The first piece is the only wait he can't hide, so it must not be the whole paragraph."""
-    long_first = "Chale, I dey check the thing for you now, give me small time and I go tell you wetin dey happen."
+    long_first = "Right, I'm checking the thing for you now, give me a moment and I will tell you what is going on."
     out = fv.chunks(long_first + " Second sentence here.")
     assert len(out[0]) <= fv.FIRST_MAX
     assert out[0].endswith(",") or out[0].endswith(".")
@@ -31,8 +31,8 @@ def test_later_pieces_are_glued_up():
 
 def test_nothing_is_lost_when_cutting():
     for text in (
-        "I dey here, boss.",
-        "Chale, how far? E dey bee. No wahala at all, make I check am for you now.",
+        "I'm here, boss.",
+        "Well, how are you? All good. No problem at all, let me check it for you now.",
         "A single very long clause with no punctuation anywhere in it that just keeps going on",
     ):
         assert "".join(fv.chunks(text)).replace(" ", "") == text.replace(" ", "")
@@ -46,33 +46,33 @@ def test_chunks_of_nothing():
 # ── cutting a reply that is still arriving ──
 def test_opening_clause_is_released_as_soon_as_it_is_complete():
     """A finished sentence goes off to be spoken without waiting for the rest of the answer."""
-    p, rest = fv.next_piece("I dey fine, chale. How you dey?", first=True, done=False)
-    assert p == "I dey fine, chale."
-    assert rest.strip() == "How you dey?"
+    p, rest = fv.next_piece("I'm fine, thanks. How are you?", first=True, done=False)
+    assert p == "I'm fine, thanks."
+    assert rest.strip() == "How are you?"
 
 
 def test_a_long_opening_is_cut_at_a_comma_rather_than_waited_out():
-    buf = "Chale, I dey check the thing for you now, and I go tell you wetin dey happen"
+    buf = "Right, I'm checking the thing for you now, and I will tell you what is going on"
     p, rest = fv.next_piece(buf, first=True, done=False)
-    assert p == "Chale, I dey check the thing for you now,"
-    assert rest.strip().startswith("and I go tell")
+    assert p == "Right, I'm checking the thing for you now,"
+    assert rest.strip().startswith("and I will tell")
 
 
 def test_a_stub_is_not_released_on_its_own():
-    """"Chale," alone would be a silly thing to say and then pause."""
-    p, _ = fv.next_piece("Chale,", first=True, done=False)
+    """"Well," alone would be a silly thing to say and then pause."""
+    p, _ = fv.next_piece("Well,", first=True, done=False)
     assert p == ""
 
 
 def test_incomplete_text_waits_for_more():
-    p, rest = fv.next_piece("I dey fine and", first=True, done=False)
+    p, rest = fv.next_piece("I'm fine and", first=True, done=False)
     assert p == ""
-    assert rest == "I dey fine and"
+    assert rest == "I'm fine and"
 
 
 def test_finished_text_is_released_whatever_it_looks_like():
-    p, rest = fv.next_piece("Chale", first=True, done=True)
-    assert p == "Chale"
+    p, rest = fv.next_piece("Well", first=True, done=True)
+    assert p == "Well"
     assert rest == ""
 
 
@@ -123,7 +123,7 @@ async def written(parts, gap=0.0):
 
 def test_speak_live_says_everything_exactly_once():
     tts = FakeTTS()
-    parts = ["I dey fine, chale. ", "How you dey? ", "Everything cool."]
+    parts = ["I'm fine, thanks. ", "How are you? ", "Everything's good."]
 
     async def go():
         return [c async for c in fv.speak_live(tts.piece, written(parts, gap=0.01))]
@@ -140,7 +140,7 @@ def test_speak_live_starts_before_the_text_is_finished():
     sent = []
 
     async def slow():
-        for p in ["I dey fine, chale. ", "How you dey? ", "Still typing. ", "And more. "]:
+        for p in ["I'm fine, thanks. ", "How are you? ", "Still typing. ", "And more. "]:
             await asyncio.sleep(0.02)
             sent.append(p)
             yield p
@@ -262,7 +262,7 @@ def test_an_empty_piece_yields_nothing_at_all():
 def test_streaming_says_exactly_what_the_whole_file_path_says():
     # The point of the whole exercise: sooner, not different. A reply that streams must be
     # byte-for-byte what he would have said waiting for the complete file.
-    parts = ["I dey fine, chale. ", "How you dey? ", "Everything cool."]
+    parts = ["I'm fine, thanks. ", "How are you? ", "Everything's good."]
 
     async def go(live):
         tts = StreamingTTS()
@@ -395,14 +395,14 @@ def fake_piper(monkeypatch, rate=22050, fail=False):
 
 
 def test_the_voices_folder_can_be_moved(monkeypatch, tmp_path):
-    monkeypatch.setenv("BOOGEYMAN_VOICES", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("APEX_VOICES", str(tmp_path / "elsewhere"))
     assert fv.voices_dir() == tmp_path / "elsewhere"
 
 
 def test_half_a_download_is_not_a_voice(monkeypatch, tmp_path):
     # The real failure: an interrupted download leaves the .onnx with no .json beside it, and
     # loading dies on the missing config rather than reporting a missing voice.
-    monkeypatch.setenv("BOOGEYMAN_VOICES", str(tmp_path))
+    monkeypatch.setenv("APEX_VOICES", str(tmp_path))
     (tmp_path / "en_GB-alan-medium.onnx").write_bytes(b"not really a model")
     assert fv.piper_model("en_GB-alan-medium") is None
     (tmp_path / "en_GB-alan-medium.onnx.json").write_text("{}")
@@ -410,7 +410,7 @@ def test_half_a_download_is_not_a_voice(monkeypatch, tmp_path):
 
 
 def test_a_missing_voice_is_not_a_voice(monkeypatch, tmp_path):
-    monkeypatch.setenv("BOOGEYMAN_VOICES", str(tmp_path))
+    monkeypatch.setenv("APEX_VOICES", str(tmp_path))
     assert fv.piper_model("en_US-nobody-medium") is None
 
 

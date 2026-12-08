@@ -1,4 +1,4 @@
-/* Normal: white/grey dot-matrix on black, warm orange-red accent.
+/* Normal: white/grey dot-matrix on black, Apex cyan accent (from the Apex mark).
    Devil:  blood red, visor overlay. Toggled by .mode-devil on .app */
 :root {
   --fg: #eceae6;
@@ -8,8 +8,8 @@
   --line-strong: rgba(236, 234, 230, 0.3);
   --card: rgba(22, 22, 24, 0.78);
   --card-edge: rgba(255, 255, 255, 0.06);
-  --accent: #ff4a1c;
-  --accent-glow: rgba(255, 74, 28, 0.55);
+  --accent: #19c9f6;
+  --accent-glow: rgba(25, 201, 246, 0.55);
   --mono: 'JetBrains Mono', ui-monospace, monospace;
   --dot: 'Doto', 'JetBrains Mono', monospace;
   --display: 'Orbitron', 'JetBrains Mono', sans-serif;
@@ -54,6 +54,13 @@ label { font-size: 9.5px; letter-spacing: 0.16em; color: var(--muted); display: 
 .pip.off { background: var(--accent); animation: blink 1s steps(2) infinite; }
 
 /* ───────── Boot ───────── */
+.boot-mark {
+  display: block; width: 88px; height: auto; margin: 0 auto 22px;
+  filter: drop-shadow(0 0 18px rgba(25, 201, 246, 0.35));
+  animation: mark-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes mark-in { from { opacity: 0; transform: translateY(12px) scale(0.96); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .boot-mark { animation: none; } }
 .boot {
   position: absolute; inset: 0; display: grid; place-items: center; z-index: 10;
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.92) 70%);
@@ -460,9 +467,9 @@ kbd { font-family: var(--mono); border: 1px solid var(--line-strong); border-rad
 .bg-notice {
   position: fixed; left: 50%; top: 18px; transform: translateX(-50%); z-index: 30; max-width: min(720px, 90vw);
   display: grid; gap: 4px; padding: 10px 16px; border-radius: 12px; font-size: 11.5px; line-height: 1.5; color: var(--dim);
-  background: rgba(10, 6, 6, 0.78); border: 1px solid rgba(255, 120, 90, 0.35); backdrop-filter: blur(12px); animation: fade 0.4s ease both;
+  background: rgba(10, 6, 6, 0.78); border: 1px solid rgba(25, 201, 246, 0.35); backdrop-filter: blur(12px); animation: fade 0.4s ease both;
 }
-.bg-notice b { font-weight: 400; letter-spacing: 0.2em; color: #ff8a6a; font-size: 10.5px; }
+.bg-notice b { font-weight: 400; letter-spacing: 0.2em; color: #5fdcfa; font-size: 10.5px; }
 .bg-notice code { color: var(--fg); font-size: 11px; }
 
 /* Shown instead of a silent black window when the UI throws. */

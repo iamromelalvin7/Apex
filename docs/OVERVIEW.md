@@ -1,8 +1,8 @@
-# The Boogeyman: what we're building and how it works
+# Apex: what we're building and how it works
 
 ## The idea
 
-The Boogeyman is a personal desktop AI assistant: a Jarvis built for one boss. You open it, it greets you ("Welcome, boss"), and you tell it what to do: "give me the top 10 news in Ghana", "open my LinknRun repo", "what's on my screen?". Later you talk to it by voice, and it can act on your computer for you.
+Apex is a personal desktop AI assistant: a Jarvis built for one boss. You open it, it greets you ("Welcome, boss"), and you tell it what to do: "give me the top 10 news in Ghana", "open my LinknRun repo", "what's on my screen?". Later you talk to it by voice, and it can act on your computer for you.
 
 It's a long-term project, built in phases over months. Linux (Ubuntu) comes first; other distros and architectures come later.
 
@@ -76,7 +76,7 @@ Right now step 4 just echoes. In Phase 1, `handle()` becomes the Claude agent lo
 ## Folder tour
 
 ```
-TheBoogieMan/
+Apex/
 ├── app/                      # The desktop app (Tauri)
 │   ├── src/                  # React + TypeScript UI (the face)
 │   │   ├── App.tsx           #   boot → HUD, wires everything to the brain
@@ -88,7 +88,7 @@ TheBoogieMan/
 │   │   │   ├── HudScreens.tsx  # curved side screens: one gentle ultrawide-monitor curve, head-turn with the mouse
 │   │   │   └── eyeShader.ts    # GLSL for the cyborg eyeball (iris, pupil / devil slit, sclera panels)
 │   │   ├── components/
-│   │   │   ├── BootScreen.tsx  # "Welcome to the Boogeyman" + loading, waits for the brain
+│   │   │   ├── BootScreen.tsx  # "Welcome to Apex" + loading, waits for the brain
 │   │   │   ├── Cards.tsx       # dot-matrix cards: 01 Agent status, 02 System (live CPU/RAM from Rust)
 │   │   │   ├── dots.tsx        # dot-matrix primitives: DotRing, DotWave, DotBars, Card
 │   │   │   ├── LogPanel.tsx    # 03 System log card
@@ -165,7 +165,7 @@ He doesn't listen while he talks, so he can't hear himself. Captions under the c
 
 Some things shouldn't wait for an AI. `brain/commands.py` checks every utterance first:
 
-- **Shutdown**: "shut down" asks for confirmation (valid for 30 s); "shut down now" goes straight away. He says goodbye, the brain sends `app.shutdown`, the UI plays a CRT-style power-off, and Rust's `quit_app` closes the app (the brain dies with it). This shuts down the Boogeyman, not the computer.
+- **Shutdown**: "shut down" asks for confirmation (valid for 30 s); "shut down now" goes straight away. He says goodbye, the brain sends `app.shutdown`, the UI plays a CRT-style power-off, and Rust's `quit_app` closes the app (the brain dies with it). This shuts down Apex, not the computer.
 - **Screens**: "let's get to work" / "back to the normal screen" (also "exit work mode", "go home", "we're done here").
 - **Help**: "what can you do?" sends `ui.help` and the commands card opens (`Ctrl+H` too).
 - **Clear**: "clear our conversation" wipes history, keeps facts.
@@ -189,7 +189,7 @@ The cards are choreographed by phase. While you talk, a **HEARING YOU** card ris
 
 - `brain/persona.md` sets who he is: calm, sharp, a little dark; Ghanaian Pidgin when you use it; strong with text (rewrite, translate, draft, roast).
 - `brain/boss.md` (optional, gitignored) is your own description of yourself.
-- **Memory** lives in `~/.local/share/boogeyman/memory.json`, outside the repo. The model has two tools, `remember` and `forget`, and calls them itself in a short loop before answering. Facts and the last 30 messages are fed back into every reply, so he knows you across restarts. New facts flash in the MEMORY card.
+- **Memory** lives in `~/.local/share/apex/memory.json`, outside the repo. The model has two tools, `remember` and `forget`, and calls them itself in a short loop before answering. Facts and the last 30 messages are fed back into every reply, so he knows you across restarts. New facts flash in the MEMORY card.
 
 This is prompt and context tuning, not model fine-tuning: instant, free, and editable.
 
@@ -216,7 +216,7 @@ Each phase is a GitHub issue.
 | 2 | Agent loop | Ask "top 10 news in Ghana" and get a streamed, sourced answer from Claude |
 | 3 | Voice | Talk to it and hear "Welcome, boss" (ElevenLabs) |
 | 4 | Hands | Have it open apps and files, and control mouse and keyboard, with confirmations |
-| 5 | Presence | Say "Hey Boogeyman" or press a hotkey from anywhere; tray; `.deb` / AppImage |
+| 5 | Presence | Say "Hey Apex" or press a hotkey from anywhere; tray; `.deb` / AppImage |
 | 6 | Memory | Have it remember your preferences and past conversations (SQLite) |
 | 7 | Crazy stuff | Morning briefings, screen awareness, multi-step workflows |
 

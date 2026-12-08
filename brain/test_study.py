@@ -8,7 +8,7 @@ could end up talking to itself.
 import asyncio
 import os
 
-os.environ["BOOGEYMAN_VOICE"] = "0"
+os.environ["APEX_VOICE"] = "0"
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
@@ -134,7 +134,7 @@ def test_asking_for_more(text):
 
 
 @pytest.mark.parametrize("text", [
-    "how far boss",
+    "how are you boss",
     "open notepad",
     "what's the weather",
     # Long sentences are talk, not commands - the same rule the other built-ins use.

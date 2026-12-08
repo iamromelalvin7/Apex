@@ -4,8 +4,8 @@ import os
 import tempfile
 import time
 
-os.environ["BOOGEYMAN_VOICE"] = "0"
-os.environ.setdefault("BOOGEYMAN_WORKSPACE", tempfile.mkdtemp())
+os.environ["APEX_VOICE"] = "0"
+os.environ.setdefault("APEX_WORKSPACE", tempfile.mkdtemp())
 
 import pytest  # noqa: E402
 

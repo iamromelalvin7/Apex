@@ -32,7 +32,7 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, { 
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     report('ui crashed', error.message, `${error.stack ?? ''}\n${info.componentStack ?? ''}`)
-    console.error('Boogeyman UI crashed:', error, info)
+    console.error('Apex UI crashed:', error, info)
   }
 
   render() {

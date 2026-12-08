@@ -14,7 +14,7 @@ env:
 	@if [ -f .env ]; then echo ".env already exists; edit it directly."; \
 	else cp .env.example .env && echo "Created .env. Open it and paste your keys."; fi
 
-# Opens the Boogeyman window. Starts Vite, builds Rust, and Rust spawns the Python brain.
+# Opens Apex window. Starts Vite, builds Rust, and Rust spawns the Python brain.
 dev:
 	cd app && npm run tauri dev
 

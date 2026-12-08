@@ -3,8 +3,8 @@
 import os
 import tempfile
 
-os.environ["BOOGEYMAN_VOICE"] = "0"
-os.environ["BOOGEYMAN_WORKSPACE"] = tempfile.mkdtemp()
+os.environ["APEX_VOICE"] = "0"
+os.environ["APEX_WORKSPACE"] = tempfile.mkdtemp()
 
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -128,7 +128,7 @@ def test_delete_missing_file_is_harmless():
 
 # ── apps ──
 def test_close_refuses_protected_processes():
-    for name in ("explorer", "systemd", "boogeyman", "python"):
+    for name in ("explorer", "systemd", "apex", "python"):
         with pytest.raises(hands.Unsafe):
             hands.close_app(name)
 
@@ -160,7 +160,7 @@ def test_typing_first_call_does_not_type(monkeypatch):
 
 
 def test_typing_refuses_when_our_own_window_is_focused(monkeypatch):
-    monkeypatch.setattr(hands, "focused_window", lambda: "The Boogeyman")
+    monkeypatch.setattr(hands, "focused_window", lambda: "Apex")
     with pytest.raises(hands.Unsafe):
         hands.type_text("hello")
 

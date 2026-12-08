@@ -1,4 +1,4 @@
-"""The Boogeyman's eyes: what is actually on the screen right now.
+"""Apex's eyes: what is actually on the screen right now.
 
 Two paths, and keeping them apart is the whole point.
 
@@ -53,12 +53,12 @@ except ImportError:  # pragma: no cover - exercised by the import guard in main.
 
 # Anthropic resizes anything longer than this server-side anyway, so sending more is paying
 # upload time for pixels that get thrown away.
-MAX_EDGE = int(os.environ.get("BOOGEYMAN_SCREEN_EDGE", "1568"))
-QUALITY = int(os.environ.get("BOOGEYMAN_SCREEN_QUALITY", "92"))
+MAX_EDGE = int(os.environ.get("APEX_SCREEN_EDGE", "1568"))
+QUALITY = int(os.environ.get("APEX_SCREEN_QUALITY", "92"))
 MEDIA = "image/jpeg"
 GRID = 48  # sense resolution; see drift() for why this is enough and why bigger buys nothing
 PRESHRINK = 8  # integer box-reduce before the grey downsample; 28x faster than resizing full-size
-SCREEN = int(os.environ.get("BOOGEYMAN_SCREEN", "0"))  # 0 = primary
+SCREEN = int(os.environ.get("APEX_SCREEN", "0"))  # 0 = primary
 
 
 class Blind(Exception):

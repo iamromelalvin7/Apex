@@ -1,4 +1,4 @@
-"""Generate the Boogeyman's background video: slow, dark, smoky nebula (domain-warped noise).
+"""Generate Apex's background video: slow, dark, smoky nebula (domain-warped noise).
 
     brain/.venv/bin/python tools/gen_background.py [out.webm] [--seconds 20] [--seed 7]
 

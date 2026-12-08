@@ -1,4 +1,4 @@
-# The Boogeyman
+# Apex
 
 A personal, voice-first desktop AI assistant, in the spirit of Jarvis. You talk, he answers out loud, with a bit of Ghanaian Pidgin. He remembers you, researches the web live on screen, reads your screen, opens your apps and types for you, studies with you, and runs his own UI by voice: work mode, devil mode, backgrounds, shutdown.
 
@@ -35,8 +35,8 @@ He sits quiet in the background and only answers out loud when a sentence starts
 If you already have Rust, Node 20+ and the Tauri system packages:
 
 ```bash
-git clone https://github.com/Hidden-Umah/TheBoogieMan.git
-cd TheBoogieMan
+git clone https://github.com/iamromelalvin7/Apex.git
+cd Apex
 make setup        # npm install + Python venv
 make env          # creates .env from .env.example
 # open .env and paste GROQ_API_KEY (free). That alone is enough.
@@ -155,10 +155,10 @@ The free plan is 10,000 characters a month, which a chatty evening can finish. H
 
 Two things are tuned for talking rather than reading:
 
-- **Claude's thinking is off** on voice turns (`BOOGEYMAN_THINK=0`). Measured on "how far boss": 146 output tokens of deliberation to produce "doing fine, ready when you are", and 748 ms of silence before the first word — about half the wait on a short turn. Set it to `1` if you'd rather have the reasoning. The research agent keeps its own either way.
+- **Claude's thinking is off** on voice turns (`APEX_THINK=0`). Measured on "how far boss": 146 output tokens of deliberation to produce "doing fine, ready when you are", and 748 ms of silence before the first word — about half the wait on a short turn. Set it to `1` if you'd rather have the reasoning. The research agent keeps its own either way.
 - **His system prompt is cached.** Persona, memory and tool definitions are a stable prefix marked with Anthropic's ephemeral `cache_control`, so you pay full price for them once instead of every turn.
 
-He also keeps HTTP connections warm between turns (`BOOGEYMAN_KEEPALIVE`), because on a slow link the TLS handshake was the thing timing out, not the model.
+He also keeps HTTP connections warm between turns (`APEX_KEEPALIVE`), because on a slow link the TLS handshake was the thing timing out, not the model.
 
 ### Rules for keys
 
@@ -211,7 +211,7 @@ Start a sentence with **"kay"** for anything you want an answer to; the orders b
 **Hands**
 - "Open Spotify" / "open my notes": launches an app, or a file in his workspace. Never through a shell, so nothing he mis-hears can be read as shell syntax. On Windows he reads the Start menu rather than `PATH`, because almost nothing installs itself onto `PATH` there — Store apps included. An uninstaller is unreachable from an app's name: "open Telegram" can never arrive at *Uninstall Telegram*, even if that is the only shortcut left.
 - "Close Chrome": closes a running app. He refuses to close the shell, the desktop, or himself.
-- "What's in my workspace?" / "make me a file called ideas.txt with …": he can list and write text files, but only inside one folder (`BOOGEYMAN_WORKSPACE`, default `~/Boogeyman`). Anything that resolves outside it is refused, symlinks included.
+- "What's in my workspace?" / "make me a file called ideas.txt with …": he can list and write text files, but only inside one folder (`APEX_WORKSPACE`, default `~/Apex`). Anything that resolves outside it is refused, symlinks included.
 - "Delete notes.txt": **two steps, always.** The first attempt only arms it and makes him ask; the real delete needs you to say yes, and moves the file to `.trash` rather than destroying it. That gate lives in the code, not in his prompt, so no amount of clever phrasing skips it.
 - "Type this in my browser: …": he types on the keyboard into whatever window has focus, after asking. He can tell you which window that is first.
 
@@ -254,9 +254,9 @@ A microphone in a room hears the television, a phone call, somebody else's conve
 The middle row is the one that's easy to miss. "Be quiet" and "do nothing" are different requests: an order still gets carried out, it just doesn't get narrated back to you. And the third row costs nothing, so overhearing a film doesn't spend your quota.
 
 ```bash
-BOOGEYMAN_WAKE=kay,okay,ok,k    # "kay" is what you say; the rest are what Whisper turns it into
-BOOGEYMAN_WAKE_WORD=1           # 0 goes back to answering everything
-BOOGEYMAN_WAKE_FOLLOWUP=0       # seconds of conversation allowed without saying it again
+APEX_WAKE=kay,okay,ok,k    # "kay" is what you say; the rest are what Whisper turns it into
+APEX_WAKE_WORD=1           # 0 goes back to answering everything
+APEX_WAKE_FOLLOWUP=0       # seconds of conversation allowed without saying it again
 ```
 
 Four things worth knowing:
@@ -274,7 +274,7 @@ With the wake word on, the startup greeting goes on screen rather than out loud 
 
 ## How he sounds
 
-Four voices, chosen at boot by `BOOGEYMAN_TTS=auto`: ElevenLabs if its key works, otherwise **Piper** if a voice has been downloaded, otherwise **Edge**, which needs no key at all. Force one with `elevenlabs`, `piper`, `edge` or `groq`. The ears work the same way (`BOOGEYMAN_STT`): ElevenLabs' `scribe_v2`, or Whisper large v3 on Groq.
+Four voices, chosen at boot by `APEX_TTS=auto`: ElevenLabs if its key works, otherwise **Piper** if a voice has been downloaded, otherwise **Edge**, which needs no key at all. Force one with `elevenlabs`, `piper`, `edge` or `groq`. The ears work the same way (`APEX_STT`): ElevenLabs' `scribe_v2`, or Whisper large v3 on Groq.
 
 ### The fast voice: Piper, on your own machine
 
@@ -291,10 +291,10 @@ One download sets it up:
 
 ```bash
 pip install piper-tts
-python -m piper.download_voices --download-dir ~/.local/share/boogeyman/voices en_GB-alan-medium
+python -m piper.download_voices --download-dir ~/.local/share/apex/voices en_GB-alan-medium
 ```
 
-(On Windows the default folder is `%LOCALAPPDATA%\Boogeyman\voices`; `BOOGEYMAN_VOICES` overrides both.) Downloading a voice *is* the opt-in — once one is on disk he prefers it over Edge on his own, and it becomes the backup when ElevenLabs is primary. `PIPER_LENGTH=0.65` is the pace, and unlike Orpheus's `speed` it genuinely works. List every voice with `python -m piper.download_voices`; the `-high` models aren't worth their weight, `en_US-ryan-high` took 591 ms to alan's 140 ms and read no faster.
+(On Windows the default folder is `%LOCALAPPDATA%\Apex\voices`; `APEX_VOICES` overrides both.) Downloading a voice *is* the opt-in — once one is on disk he prefers it over Edge on his own, and it becomes the backup when ElevenLabs is primary. `PIPER_LENGTH=0.65` is the pace, and unlike Orpheus's `speed` it genuinely works. List every voice with `python -m piper.download_voices`; the `-high` models aren't worth their weight, `en_US-ryan-high` took 591 ms to alan's 140 ms and read no faster.
 
 ### The free voice
 
@@ -326,7 +326,7 @@ Groq hosts [Orpheus](https://console.groq.com/playground?model=canopylabs/orpheu
 
 It starts talking ~600 ms sooner, then takes 1.43 s longer to finish — so Edge wins by about 800 ms a reply. It reads at 9.5 chars/sec against Edge's 13.3, and it can't be pushed: `speed` returns HTTP 200 and is silently ignored (0.5, 1.5 and the default give byte-identical audio). The rate knob is what made Edge quick, and Orpheus has no equivalent.
 
-If you want it anyway, set `BOOGEYMAN_TTS=groq`. Two gotchas: the model's terms must be accepted once (free) in the Groq playground or every request is a 400, and the free tier allows 100 requests per 4-hour window while each reply spends 2–4 of them. The voices are `autumn diana hannah austin daniel troy` — **not** the open-source model card's list (`tara`, `leo`, `zac`…), which 400s.
+If you want it anyway, set `APEX_TTS=groq`. Two gotchas: the model's terms must be accepted once (free) in the Groq playground or every request is a 400, and the free tier allows 100 requests per 4-hour window while each reply spends 2–4 of them. The voices are `autumn diana hannah austin daniel troy` — **not** the open-source model card's list (`tara`, `leo`, `zac`…), which 400s.
 
 ### Hearing Pidgin
 
@@ -356,18 +356,18 @@ The interruption is deliberately late: he stops talking once the *new answer is 
 The scale is much finer than it looks, and the case that sets it is the quiet one: a quiz app redrawing the same layout with a new question in it moves the grid by only about **0.0016**, because text is thin and averaging a block of it mostly returns background either way. A blinking caret moves it 0.00003. So:
 
 ```bash
-BOOGEYMAN_STUDY_MOVED=0.0005     # 8x the worst noise, a third of the weakest real signal
-BOOGEYMAN_STUDY_POLL=0.15        # seconds between senses
-BOOGEYMAN_STUDY_SETTLE=2         # senses it must hold still before he reads
-BOOGEYMAN_STUDY_COOLDOWN=0.6     # floor between looks
-BOOGEYMAN_STUDY_SWEEP=30         # he looks anyway this often (never while he's talking)
-BOOGEYMAN_STUDY_SPEAKING=2.0     # how much the bar rises while his own captions are on screen
-BOOGEYMAN_SCREEN=0               # which monitor; 0 is the primary, never the union of all of them
+APEX_STUDY_MOVED=0.0005     # 8x the worst noise, a third of the weakest real signal
+APEX_STUDY_POLL=0.15        # seconds between senses
+APEX_STUDY_SETTLE=2         # senses it must hold still before he reads
+APEX_STUDY_COOLDOWN=0.6     # floor between looks
+APEX_STUDY_SWEEP=30         # he looks anyway this often (never while he's talking)
+APEX_STUDY_SPEAKING=2.0     # how much the bar rises while his own captions are on screen
+APEX_SCREEN=0               # which monitor; 0 is the primary, never the union of all of them
 ```
 
 `SPEAKING` is the one number here that's a judgement rather than a measurement: how much his own captions move the grid depends on where the window is, and on whether it's even on the screen being watched. It leans eager — at `2.0` the bar sits at 0.0010 and a new question, which drifts about 0.0016, still clears it mid-sentence. Being too eager costs a look and no words, because the dedup catches it. Being too deaf costs the thing you turned the mode on for. As a backstop he looks once more the moment he goes quiet, in case the raised bar hid something.
 
-**Don't raise `MOVED` to something that "looks safe".** It was first guessed at 0.010, and the result was a Boogeyman that answered question one and then silently never noticed question two — the one failure mode that looks exactly like success. There's a test pinning it inside the measured band for that reason.
+**Don't raise `MOVED` to something that "looks safe".** It was first guessed at 0.010, and the result was a Apex that answered question one and then silently never noticed question two — the one failure mode that looks exactly like success. There's a test pinning it inside the measured band for that reason.
 
 `SWEEP` is the safety net for the other half of that problem: two questions can happen to carry the same amount of text, and that swap hides under `MOVED` however it's set. He looks anyway every 30 s, and the dedup means a sweep costs a look, never a repeated answer.
 
@@ -377,8 +377,8 @@ BOOGEYMAN_SCREEN=0               # which monitor; 0 is the primary, never the un
 
 - **Personality:** edit [`brain/persona.md`](brain/persona.md) (tone, languages, rules). It applies on the next reply, with no restart.
 - **About you:** copy `brain/boss.example.md` to `brain/boss.md` (gitignored) and write about yourself: name, work, what you care about.
-- **Memory:** stored in `~/.local/share/boogeyman/memory.json` (facts plus recent conversation). Delete the file to wipe it.
-- **Workspace:** the only folder he can write to. `BOOGEYMAN_WORKSPACE`, default `~/Boogeyman`.
+- **Memory:** stored in `~/.local/share/apex/memory.json` (facts plus recent conversation). Delete the file to wipe it.
+- **Workspace:** the only folder he can write to. `APEX_WORKSPACE`, default `~/Apex`.
 - **Backgrounds:** put `custom.mp4` or `custom.webm` in `app/public/bg/` and it joins the list.
 
 ---
@@ -391,28 +391,28 @@ Start with the **terminal running `make dev`**. Every turn logs `heard:`, `comma
 |---------|-----|
 | VOICE OFFLINE | The panel says which part is missing. For the ears you need `GROQ_API_KEY` or `ELEVENLABS_API_KEY`; the voice itself needs no key. A dead or absent ElevenLabs key is *not* a reason for this — he falls back to Edge and carries on. |
 | **"no microphone found" when the mic plainly works** | He already tries every input and keeps the first that returns real samples, so this means none did. On **Windows**, check **Settings → Privacy & security → Microphone → Microphone access** first: MME, DirectSound and WASAPI all run through the audio engine, so that one switch takes all three down at once while the hardware tests fine everywhere else. Startup logs `mic:` with the device he settled on, and `default mic unusable; using …` when he had to go looking. |
-| He picked the wrong microphone | `brain/.venv/bin/python -m sounddevice` lists them; set `BOOGEYMAN_MIC` to a name or index. That is obeyed exactly — he won't substitute another device if it fails, he'll tell you. |
-| **He never says anything** | By design: start the sentence with "kay". If that isn't being heard, check the log for `not for me:` lines — they print what he thought you said, which is usually the problem. `BOOGEYMAN_WAKE_WORD=0` turns the gate off. |
-| He answers things that weren't for him | Whisper is rendering something in the room as "okay". Narrow the list: `BOOGEYMAN_WAKE=kay`. |
+| He picked the wrong microphone | `brain/.venv/bin/python -m sounddevice` lists them; set `APEX_MIC` to a name or index. That is obeyed exactly — he won't substitute another device if it fails, he'll tell you. |
+| **He never says anything** | By design: start the sentence with "kay". If that isn't being heard, check the log for `not for me:` lines — they print what he thought you said, which is usually the problem. `APEX_WAKE_WORD=0` turns the gate off. |
+| He answers things that weren't for him | Whisper is rendering something in the room as "okay". Narrow the list: `APEX_WAKE=kay`. |
 | **"It's not installed" when it plainly is** | He now searches the Start menu (~120 shortcuts here) and then Store apps, so this should be rare. Names match whole words only — "zoom" finds *Zoom Workplace*, but "spot" will not guess *Spotify*. Add a spoken nickname to `ALIASES` in [brain/hands.py](brain/hands.py) if you call something by a name Windows doesn't use. |
-| He opens an app nobody asked him to | An order was overheard. Orders are anchored to the start of a sentence, so this takes a sentence that genuinely begins with one — check the log for `doing it without saying so:`. `BOOGEYMAN_WAKE_FOLLOWUP=0` (the default) keeps the window shut. |
-| Saying "kay" every time is tiring | `BOOGEYMAN_WAKE_FOLLOWUP=30` lets a follow-up through for half a minute after an answer. |
+| He opens an app nobody asked him to | An order was overheard. Orders are anchored to the start of a sentence, so this takes a sentence that genuinely begins with one — check the log for `doing it without saying so:`. `APEX_WAKE_FOLLOWUP=0` (the default) keeps the window shut. |
+| Saying "kay" every time is tiring | `APEX_WAKE_FOLLOWUP=30` lets a follow-up through for half a minute after an answer. |
 | He only says canned lines | No brain key. Set `GROQ_API_KEY` (or another provider) in `.env` and restart. |
-| "I hit the free limit…" | Every free Groq model is rate-limited. Wait the time he says, or lower `BOOGEYMAN_HISTORY` so each reply uses fewer tokens. |
-| **He's slow to answer** | Measured end to end, a turn costs: 400 ms deciding you've stopped talking (`BOOGEYMAN_END_MS`), ~1.0 s of Whisper, ~0.7 s to the brain's first token, then Edge. Edge is the big one and it is server-side — he now starts speaking on its first instalment rather than the finished file, which is ~400 ms, and the cold start is paid at boot. If it's worse than that, it's the network: check the log for `edge stalled`. |
+| "I hit the free limit…" | Every free Groq model is rate-limited. Wait the time he says, or lower `APEX_HISTORY` so each reply uses fewer tokens. |
+| **He's slow to answer** | Measured end to end, a turn costs: 400 ms deciding you've stopped talking (`APEX_END_MS`), ~1.0 s of Whisper, ~0.7 s to the brain's first token, then Edge. Edge is the big one and it is server-side — he now starts speaking on its first instalment rather than the finished file, which is ~400 ms, and the cold start is paid at boot. If it's worse than that, it's the network: check the log for `edge stalled`. |
 | **He takes forever to start talking** | That is the voice, not the brain. Edge is a round trip to Microsoft — ~1.4 s at best, and it stalls outright on a bad connection (look for `edge stalled` in the log). Install Piper above and it drops to ~140 ms with nothing left to time out. |
 | He talks too slowly | Raise `EDGE_RATE`, but read [How he sounds](#how-he-sounds) first — moving `EDGE_VOICE` to a naturally quicker reader is worth more than cranking a slow one. |
-| **He doesn't stop when you talk** | The echo gate learned too high. It's capped at `BOOGEYMAN_BARGE_CEILING=0.18` for exactly this reason: speech into a laptop mic is about 0.10 rms and a clearly raised voice about 0.20, so a gate above 0.20 can't be cleared by a human and the feature is silently dead. Very quiet speech still won't interrupt. |
-| He cuts himself off while talking | The opposite problem: his own voice from the speakers sounds like you. Use headphones, set `BOOGEYMAN_BARGE_LEVEL=1.5`, or `BOOGEYMAN_BARGE_IN=0`. |
+| **He doesn't stop when you talk** | The echo gate learned too high. It's capped at `APEX_BARGE_CEILING=0.18` for exactly this reason: speech into a laptop mic is about 0.10 rms and a clearly raised voice about 0.20, so a gate above 0.20 can't be cleared by a human and the feature is silently dead. Very quiet speech still won't interrupt. |
+| He cuts himself off while talking | The opposite problem: his own voice from the speakers sounds like you. Use headphones, set `APEX_BARGE_LEVEL=1.5`, or `APEX_BARGE_IN=0`. |
 | He says there's no study mode | Old replies in his history. Say "clear our conversation" once. |
-| Study mode answers one question then goes quiet | Almost always `BOOGEYMAN_STUDY_MOVED` set too high; see [Tuning it](#tuning-it). Check the log for `study look failed` too — a spent vision quota looks the same from outside. |
+| Study mode answers one question then goes quiet | Almost always `APEX_STUDY_MOVED` set too high; see [Tuning it](#tuning-it). Check the log for `study look failed` too — a spent vision quota looks the same from outside. |
 | "I can't see your screen" | `pip install mss pillow`, or run `make setup` again. On Linux a locked or Wayland-restricted session can refuse the grab outright. |
-| He looks at the screen but reads the wrong half | Multi-monitor. `BOOGEYMAN_SCREEN=0` is the primary; `1`, `2`… are the individual screens as `python -c "import mss;print(mss.MSS().monitors)"` lists them. |
+| He looks at the screen but reads the wrong half | Multi-monitor. `APEX_SCREEN=0` is the primary; `1`, `2`… are the individual screens as `python -c "import mss;print(mss.MSS().monitors)"` lists them. |
 | Orpheus returns 400 | Its terms haven't been accepted — open the model once in the Groq playground (free). If the error says `invalid_voice`, you're using a model-card voice name; use `austin`, `daniel` or `troy`. |
 | He refuses to delete a file | By design: say yes to the question he asks. Deleted files go to `.trash` inside the workspace, so nothing is actually gone. |
 | Background video black / frozen / not playing | Look for `[bg]` lines. Install `gstreamer1.0-plugins-good gstreamer1.0-libav` and restart. A video that won't play falls back to the nebula, and a notice appears on screen. |
 | Blank or white window | Try `WEBKIT_DISABLE_DMABUF_RENDERER=1 make dev` (common with NVIDIA drivers). |
-| `make dev` can't find the brain | Run `make setup` again. Rust looks for `brain/.venv/bin/python` (`Scripts/python.exe` on Windows); override it with `BOOGEYMAN_PYTHON=/path/to/python`. |
+| `make dev` can't find the brain | Run `make setup` again. Rust looks for `brain/.venv/bin/python` (`Scripts/python.exe` on Windows); override it with `APEX_PYTHON=/path/to/python`. |
 | Research finds nothing | It uses DuckDuckGo via `ddgs`, so you need internet. Run `make setup` to make sure `ddgs` is installed. |
 
 ---
@@ -478,7 +478,7 @@ make clean    # remove build output and the venv
 ```
 
 - **Workflow:** issue → branch → PR → merge. The roadmap lives in GitHub issues: Skeleton → Agent loop → Voice → Hands → Presence → Memory → Crazy stuff.
-- **Env overrides for Rust:** `BOOGEYMAN_BRAIN_DIR` (where `brain/` is) and `BOOGEYMAN_PYTHON` (which Python to run).
+- **Env overrides for Rust:** `APEX_BRAIN_DIR` (where `brain/` is) and `APEX_PYTHON` (which Python to run).
 - **Adding a voice command:** add a regex in `brain/commands.py`, handle the action in `ui_action()` in `brain/main.py`, and push a UI event the React app listens for in `App.tsx`. To let the AI trigger it too, register a tool with `replier.add_tool(...)` in `main.py`.
 - **New message types:** document them in `shared/messages.md`.
 - **Measure before you tune.** Most of the numbers in this README replaced a guess that was wrong, and three ideas that sounded obviously good — connection pooling for Edge, Orpheus for speed, a smaller screenshot — were built, measured and thrown away. The docstrings in `freevoice.py`, `eyes.py` and `study.py` carry the tables, so the next person doesn't have to repeat them.

@@ -1,7 +1,9 @@
 """The free voice stack: ears and a voice that cost nothing and need no extra key.
 
-  Ears  GroqSTT  - Whisper large v3 turbo on Groq, using the GROQ_API_KEY he already has.
-  Voice EdgeTTS  - Microsoft Edge's neural voices. No key at all, 300+ voices.
+  Ears  GroqSTT   - Whisper large v3 on Groq, using the GROQ_API_KEY he already has.
+  Voice KokoroTTS - Kokoro-82M, running on this machine. No network, no key: the default.
+        PiperTTS  - Piper, also local. Lighter and plainer than Kokoro.
+        EdgeTTS   - Microsoft Edge's neural voices. No key at all, 300+ voices. The online standby.
         GroqTTS  - Orpheus (open source, Apache-2.0) on Groq. Quicker off the mark than Edge,
                    but the model's terms must be accepted once at console.groq.com first.
 
@@ -22,9 +24,12 @@ import io
 import logging
 import os
 import re
+import threading
 import wave
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import httpx
 import numpy as np
@@ -39,19 +44,14 @@ TTS_RATE = 24000  # what Edge gives us, and what the Speaker is opened at
 # its tail was far worse (1983 ms against 1105 ms). On a hosted model the round trip and the
 # queue dominate, so the smaller model wins nothing and loses accuracy. Measured, not assumed.
 GROQ_STT_MODEL = os.environ.get("GROQ_STT_MODEL", "whisper-large-v3")
-# Whisper leans hard on context, and out of the box it hears "I dey here" as "ID here".
-# Seeding it with the words this boss actually uses fixes most of that for free.
+# Whisper leans hard on context. Seeding it with his name and the words this boss actually
+# uses is what keeps "Apex" from coming back as "a pecks" - fixes most of that for free.
 STT_PROMPT = os.environ.get(
     "GROQ_STT_PROMPT",
-    "Ghanaian Pidgin and English. Words you will hear: chale, boss, abeg, dey, I dey, you dey, "
-    "e dey bee, how far, make I, wahala, small small, no wahala, jollof, cedis, Accra, Boogeyman, "
-    "devil mode, work mode.",
+    "Apex, hey Apex. Words you will hear: Apex, boss, sir, deep mode, deep work, devil mode, "
+    "work mode, study mode, personality, butler, operator, sidekick, research, Spotify, cedis.",
 )
 
-# This started as a Nigerian voice, on the theory that a West African one would carry
-# Ghanaian Pidgin better. It doesn't: Edge has no Ghanaian voice at all, and a Nigerian
-# accent reading Ghanaian Pidgin lands worse than a neutral one, so there is no accent
-# to match here and the pick is pace plus taste.
 # Override with EDGE_VOICE; `edge-tts --list-voices` shows all 300-odd.
 DEFAULT_VOICE = os.environ.get("EDGE_VOICE", "en-US-BrianMultilingualNeural")
 DEVIL_VOICE = os.environ.get("EDGE_DEVIL_VOICE") or DEFAULT_VOICE
@@ -89,7 +89,7 @@ GROQ_TTS_VOICE = os.environ.get("GROQ_TTS_VOICE", "austin")
 GROQ_TTS_DEVIL_VOICE = os.environ.get("GROQ_TTS_DEVIL_VOICE", "daniel")
 
 FIRST_SENTENCE_MIN = 8  # a finished sentence is worth saying at almost any length
-FIRST_MIN = 25  # a mid-sentence comma is not: don't open with a bare "Chale," and stop
+FIRST_MIN = 25  # a mid-sentence comma is not: don't open with a bare "Well," and stop
 FIRST_MAX = 70  # the opening piece is cut short: it is the only wait you actually hear
 MIN_CHUNK = 140  # later pieces are prefetched behind playback, so make them big and smooth
 LOOKAHEAD = 2  # pieces synthesized ahead of playback, so there are no gaps
@@ -190,8 +190,8 @@ def next_piece(buf: str, first: bool, done: bool) -> tuple[str, str]:
     if first:
         # The opening piece is cut at the earliest decent boundary, because this is the only
         # silence the boss actually sits through. A finished sentence is always worth sending,
-        # however short - "I dey fine, chale." is a whole answer. A mid-sentence comma needs
-        # more behind it, so he doesn't open with a bare "Chale," and then stop dead.
+        # however short - "All good, sir." is a whole answer. A mid-sentence comma needs
+        # more behind it, so he doesn't open with a bare "Well," and then stop dead.
         ends: dict[int, bool] = {m.end(): True for m in SENTENCE.finditer(buf)}
         for m in CLAUSE.finditer(buf):
             ends.setdefault(m.end(), False)
@@ -216,6 +216,69 @@ def next_piece(buf: str, first: bool, done: bool) -> tuple[str, str]:
             if m.end() >= MIN_CHUNK:
                 return buf[:m.end()].strip(), buf[m.end():]
     return "", buf
+
+
+@dataclass(frozen=True)
+class Pace:
+    """How a voice that runs on this machine wants its text cut.
+
+    A network voice costs the same per request whatever its length, so next_piece makes the
+    later pieces big. A local voice costs time in proportion to the text - Kokoro on a laptop
+    CPU takes about 0.65 s per second of speech - so a big second piece means a silent gap
+    while it is made. Here every piece is kept near a target length, starting small (the only
+    wait he can't hide) and growing by `growth` each time: each piece is then ready before the
+    one in front of it has finished playing.
+    """
+
+    first: int = 30  # characters in the opening piece: about 0.7 s of synthesis on this CPU
+    growth: float = 1.25  # well under 1/RTF (1.5 here), so synthesis keeps ahead of playback
+    cap: int = MIN_CHUNK
+
+
+def paced_piece(buf: str, target: int, done: bool, first: bool) -> tuple[str, str]:
+    """Cut one piece of about `target` characters off `buf`, on the best boundary in reach.
+
+    Order of preference: the end of a sentence, then a clause, then a plain word boundary.
+    The opening piece takes the *earliest* acceptable boundary, later ones the *latest*.
+    """
+    if not buf.strip():
+        return "", "" if done else buf
+    hi = int(target * (1.3 if first else 1.15))
+    # Not even a whole sentence opens shorter than this: "Certainly." alone plays for 0.7 s,
+    # too short to hide the next piece's synthesis behind, and the gap is worse than the wait.
+    sentence_floor = 16 if first else target // 2
+    clause_floor = 16 if first else target // 2
+    for rx, floor in ((SENTENCE, sentence_floor), (CLAUSE, clause_floor)):
+        ok = [m.end() for m in rx.finditer(buf) if floor <= m.end() <= hi]
+        if ok:
+            b = ok[0] if first else ok[-1]
+            return buf[:b].strip(), buf[b:]
+    if len(buf) <= hi:
+        return (buf.strip(), "") if done else ("", buf)
+    sp = buf.rfind(" ", 0, target)
+    if sp <= target // 3:  # one enormous word; take it whole rather than split it
+        sp = buf.find(" ", target)
+        if sp < 0:
+            return (buf.strip(), "") if done else ("", buf)
+    return buf[:sp].strip(), buf[sp:]
+
+
+def next_target(pace: Pace, said: str) -> int:
+    """Size the next piece from the one before it: it has to be ready before that one ends."""
+    return min(pace.cap, max(20, int(len(said) * pace.growth)))
+
+
+def paced_chunks(text: str, pace: Pace) -> list[str]:
+    """A finished text, cut the way speak_live cuts a streaming one for a local voice."""
+    out, buf, target, first = [], text.strip(), pace.first, True
+    while buf.strip():
+        p, buf = paced_piece(buf, target, True, first)
+        if not p:
+            break
+        out.append(p)
+        first = False
+        target = next_target(pace, p)
+    return out
 
 
 class InFlight:
@@ -266,7 +329,7 @@ def one_shot(piece):
     return synth
 
 
-async def speak_live(piece, text_iter: AsyncIterator[str], live=None) -> AsyncIterator[bytes]:
+async def speak_live(piece, text_iter: AsyncIterator[str], live=None, pace: Pace | None = None) -> AsyncIterator[bytes]:
     """Speak a reply while the brain is still writing it.
 
     The brain's last token and the voice's first request used to be strictly sequential, which
@@ -277,6 +340,8 @@ async def speak_live(piece, text_iter: AsyncIterator[str], live=None) -> AsyncIt
     `live` is an optional streaming synthesizer. Given one, the opening clause starts playing
     as its audio arrives instead of when the file is finished, which is another half a second
     off the only silence the boss actually sits through.
+
+    `pace` is for a voice that runs on this machine: pieces start small and grow (see Pace).
     """
     synth = live or one_shot(piece)
     parts: list[str] = []
@@ -302,6 +367,7 @@ async def speak_live(piece, text_iter: AsyncIterator[str], live=None) -> AsyncIt
     # can: barge-in leaves it mid-synthesis, so it needs cancelling by name.
     saying: InFlight | None = None
     buf, first = "", True
+    target = pace.first if pace else 0
     try:
         while True:
             if parts:  # whatever the brain wrote while the last piece was being synthesized
@@ -309,9 +375,14 @@ async def speak_live(piece, text_iter: AsyncIterator[str], live=None) -> AsyncIt
                 parts.clear()
             done = finished.is_set()
             while len(flight) < LOOKAHEAD:
-                p, buf = next_piece(buf, first, done)
+                if pace:
+                    p, buf = paced_piece(buf, target, done, first)
+                else:
+                    p, buf = next_piece(buf, first, done)
                 if not p:
                     break
+                if pace:
+                    target = next_target(pace, p)
                 first = False
                 flight.append(InFlight(synth, p))
             if flight:
@@ -480,13 +551,169 @@ class EdgeTTS:
             yield pcm
 
 
+# ── Kokoro ──
+# Kokoro-82M: the best-sounding voice that runs here. It runs through ONNX Runtime
+# (kokoro-onnx) rather than PyTorch: measured on this laptop the two synthesize at the same
+# speed, but ONNX loads in 1.5 s against 47 s and needs no 1 GB torch install.
+# The voice and pace normally come from the personality preset; KOKORO_VOICE / KOKORO_SPEED
+# in .env overrule it.
+KOKORO_MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
+KOKORO_MODEL = os.environ.get("KOKORO_MODEL", "kokoro-v1.0.int8.onnx")
+KOKORO_VOICES = "voices-v1.0.bin"
+KOKORO_DEVIL_VOICE = os.environ.get("KOKORO_DEVIL_VOICE", "am_onyx")
+KOKORO_DEVIL_SPEED = float(os.environ.get("KOKORO_DEVIL_SPEED", "0.9"))
+# Measured output is 0.06-0.10 rms, already level with Edge's ~0.086, which is what the
+# barge-in watcher is tuned to. Leave it at 1 unless he is louder or quieter than you like.
+KOKORO_GAIN = float(os.environ.get("KOKORO_GAIN", "1.0"))
+# cpu (default) | gpu. "gpu" uses DirectML (pip install onnxruntime-directml), but on an AMD
+# Radeon iGPU it fails on the int8 model ("ConvTranspose ... parameter is incorrect"), so test first.
+KOKORO_DEVICE = os.environ.get("KOKORO_DEVICE", "cpu").lower()
+# Lines he says over and over - "Right away, sir.", "Opening Spotify." - are synthesized once
+# and replayed from memory: the second time costs nothing at all.
+KOKORO_CACHE = int(os.environ.get("KOKORO_CACHE", "256"))
+KOKORO_CACHE_CHARS = 80  # only short lines repeat; a long answer never comes round again
+
+
+def kokoro_dir() -> Path:
+    return voices_dir() / "kokoro"
+
+
+def kokoro_files() -> tuple[Path, Path] | None:
+    """The model and the voice pack, if both are downloaded."""
+    d = kokoro_dir()
+    model, voices = d / KOKORO_MODEL, d / KOKORO_VOICES
+    return (model, voices) if model.is_file() and voices.is_file() else None
+
+
+def download_kokoro() -> tuple[Path, Path]:
+    """Fetch the model (~90 MB) and voices (~28 MB) once. Partial files never count as done."""
+    d = kokoro_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    for name in (KOKORO_MODEL, KOKORO_VOICES):
+        dest = d / name
+        if dest.is_file():
+            continue
+        part = dest.with_suffix(dest.suffix + ".part")
+        log.info("downloading Kokoro %s ...", name)
+        with httpx.stream("GET", KOKORO_MODEL_URL + name, follow_redirects=True, timeout=httpx.Timeout(60.0)) as r:
+            r.raise_for_status()
+            with open(part, "wb") as f:
+                for block in r.iter_bytes(1 << 20):
+                    f.write(block)
+        part.replace(dest)
+    files = kokoro_files()
+    assert files is not None
+    return files
+
+
+class KokoroTTS:
+    """Kokoro-82M on this machine: no network, so no slow request and no request that hangs.
+
+    Where the time goes, and what is done about each:
+
+      - Loading: 1.5 s, once. warm() pays it at boot along with a first synthesis.
+      - Synthesis: about 0.65 s per second of speech on a laptop CPU, in proportion to the
+        text. So pieces are cut small and grow (`pace`, see Pace): the first word comes after
+        the opening piece alone, and every later piece is ready before the one in front of it
+        has finished playing.
+      - Repeats: short lines are cached, so "Right away, sir." is instant after the first time.
+      - The lock: one synthesis at a time. Two at once would only fight over the same cores.
+    """
+
+    pace = Pace()
+
+    def __init__(self, voice: str = "bm_george", speed: float = 1.1):
+        self.voice = voice
+        self.speed = speed
+        self.devil = False
+        self._kokoro: Any = None
+        self._lock = threading.Lock()
+        self._cache: dict[tuple[str, float, str], bytes] = {}
+        self.device = "cpu"
+
+    @property
+    def label(self) -> str:
+        return f"kokoro:{KOKORO_DEVIL_VOICE if self.devil else self.voice}"
+
+    def set_voice(self, voice: str, speed: float) -> None:
+        """Personalities each have their own voice; all of them live in the one voice pack."""
+        self.voice, self.speed = voice, speed
+
+    def _load(self) -> Any:
+        if self._kokoro is None:
+            import onnxruntime as ort
+            from kokoro_onnx import Kokoro
+
+            model, voices = kokoro_files() or download_kokoro()
+            have = ort.get_available_providers()
+            providers = ["CPUExecutionProvider"]
+            if KOKORO_DEVICE in ("gpu", "dml") and "DmlExecutionProvider" in have:
+                providers.insert(0, "DmlExecutionProvider")
+            opts = ort.SessionOptions()
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            sess = ort.InferenceSession(str(model), sess_options=opts, providers=providers)
+            self.device = "gpu" if sess.get_providers()[0] == "DmlExecutionProvider" else "cpu"
+            self._kokoro = Kokoro.from_session(sess, str(voices))
+        return self._kokoro
+
+    def _synth(self, text: str) -> bytes:
+        voice = KOKORO_DEVIL_VOICE if self.devil else self.voice
+        speed = KOKORO_DEVIL_SPEED if self.devil else self.speed
+        key = (voice, speed, text)
+        if key in self._cache:
+            return self._cache[key]
+        lang = "en-gb" if voice.startswith("b") else "en-us"
+        with self._lock:
+            audio, rate = self._load().create(text, voice=voice, speed=speed, lang=lang)
+        wav = np.asarray(audio, dtype=np.float32) * KOKORO_GAIN
+        pcm = (np.clip(wav, -1.0, 1.0) * 32767).astype(np.int16)
+        out = resample(pcm, rate).tobytes()
+        if len(text) <= KOKORO_CACHE_CHARS:
+            if len(self._cache) >= KOKORO_CACHE:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[key] = out
+        return out
+
+    async def piece(self, text: str) -> bytes:
+        """CPU work, so it goes to a thread: on the event loop it would freeze the mic and UI."""
+        if not text.strip():
+            return b""
+        return await asyncio.to_thread(self._synth, text)
+
+    async def warm(self) -> None:
+        """Load the model and voice and run the slow first synthesis at boot, not mid-answer."""
+        try:
+            await asyncio.to_thread(self._synth, "Ready.")
+            log.info("kokoro warm: %s on %s", self.voice, self.device)
+        except Exception as e:
+            log.debug("kokoro warm-up skipped: %s", e)
+
+    async def available(self) -> bool:
+        try:
+            await asyncio.to_thread(self._synth, "Ready.")
+            return True
+        except Exception as e:
+            log.info("kokoro can't be used (%s)", str(e)[:160])
+            return False
+
+    async def speak(self, text: str) -> AsyncIterator[bytes]:
+        async for pcm in pipeline(self.piece, paced_chunks(text, self.pace)):
+            yield pcm
+
+
+def kokoro_installed() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("kokoro_onnx") is not None
+
+
 def voices_dir() -> Path:
     """Where downloaded Piper voices live - never the repo: they are 60-110 MB of binary."""
-    if base := os.environ.get("BOOGEYMAN_VOICES"):
+    if base := os.environ.get("APEX_VOICES"):
         return Path(base).expanduser()
     if local := os.environ.get("LOCALAPPDATA"):
-        return Path(local) / "Boogeyman" / "voices"
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "boogeyman" / "voices"
+        return Path(local) / "Apex" / "voices"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "apex" / "voices"
 
 
 def piper_model(name: str = PIPER_VOICE) -> Path | None:
@@ -574,7 +801,7 @@ class PiperTTS:
 class GroqTTS:
     """Orpheus on Groq: open source, quicker to start, slower to finish, and rate-limited.
 
-    Opt-in with BOOGEYMAN_TTS=groq. It is not the default, and the measurements are why. On the
+    Opt-in with APEX_TTS=groq. It is not the default, and the measurements are why. On the
     same short reply, against Edge on en-US-BrianMultilingualNeural at +40%:
 
         synth        954 ms   vs  1560 ms   <- Orpheus starts ~600 ms sooner
@@ -752,6 +979,11 @@ class FallbackTTS:
     def piece_live(self):
         """The live voice's streaming synthesis, if it has one. Edge does; ElevenLabs doesn't."""
         return getattr(self.live, "piece_live", None)
+
+    @property
+    def pace(self):
+        """How the live voice wants text cut, if it is a local one that cares."""
+        return getattr(self.live, "pace", None)
 
     async def warm(self) -> None:
         """Warm the backup too: it is the one that will still be cold when it's needed."""

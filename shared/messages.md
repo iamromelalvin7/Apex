@@ -41,7 +41,7 @@ Requests (React → brain), each answered with `voice.ack`:
 | `voice.mute`  | `{ "muted": bool }`   | Mutes / unmutes the mic                          |
 | `voice.status`| `{}`                  | Returns `muted` and `capabilities`               |
 
-`capabilities.wake` is the word that makes him answer out loud (`"kay"` by default), or `null`
+`capabilities.wake` is the word that makes him answer out loud (`"apex"` by default), or `null`
 when he answers anything he hears. Worth showing in the HUD: with it set, saying nothing else
 gets a spoken reply, so a UI that doesn't mention it looks broken.
 

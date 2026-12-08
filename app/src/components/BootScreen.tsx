@@ -11,8 +11,42 @@ const STEPS = [
 const MIN_MS = 4200
 const MAX_WAIT_MS = 15000
 
+/** The Apex mark: the A with rays and the green swoosh (same artwork as the app icon). */
+function ApexMark() {
+  return (
+    <svg className="boot-mark" viewBox="0 -10 120 132" aria-hidden="true">
+      <defs>
+        <linearGradient id="apex-l" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#19d0f7" />
+          <stop offset="1" stopColor="#1d78f0" />
+        </linearGradient>
+        <linearGradient id="apex-r" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#17a9f5" />
+          <stop offset="1" stopColor="#1560e2" />
+        </linearGradient>
+        <linearGradient id="apex-sw" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stopColor="#0fc77a" />
+          <stop offset="1" stopColor="#46e8a8" />
+        </linearGradient>
+      </defs>
+      <g stroke="#19c9f6" strokeWidth="7" fill="none" transform="translate(0 8)">
+        <path d="M60 2V-7" />
+        <path d="M72 9 79 2" />
+        <path d="M48 9 41 2" />
+        <path d="M78 21 89 19" />
+        <path d="M42 21 31 19" />
+      </g>
+      <g transform="translate(0 8)">
+        <path d="M6 110 L52 31 Q60 18 68 31 L60 60 L34 110 Z" fill="url(#apex-l)" />
+        <path d="M68 31 L114 110 L86 110 L60 60 Z" fill="url(#apex-r)" />
+        <path d="M2 111 C24 86 54 72 92 62 C97 61 99 65 95 67 C70 76 48 90 32 111 Z" fill="url(#apex-sw)" />
+      </g>
+    </svg>
+  )
+}
+
 /**
- * "Welcome to the Boogeyman". Runs through the boot steps, holds on the last one
+ * "Welcome to Apex". Runs through the boot steps, holds on the last one
  * until the brain is actually connected (or gives up after MAX_WAIT_MS), then
  * calls onDone so the HUD can take over.
  */
@@ -49,9 +83,10 @@ export default function BootScreen({ connected, onDone }: { connected: boolean; 
   return (
     <div className={`boot ${leaving ? 'leaving' : ''}`}>
       <div className="boot-inner">
+        <ApexMark />
         <div className="boot-sub">WELCOME TO</div>
-        <h1 className="boot-title" data-text="THE BOOGEYMAN">
-          THE BOOGEYMAN
+        <h1 className="boot-title" data-text="APEX">
+          APEX
         </h1>
         <div className="boot-bar">
           <div className="boot-fill" style={{ width: `${pct}%` }} />

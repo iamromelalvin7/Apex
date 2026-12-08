@@ -24,6 +24,10 @@ const SHOW_CARDS = false
 
 type Capabilities = {
   brain: string
+  /** Is there a deep brain (Claude) to switch to? */
+  deep: boolean
+  /** The personality preset in use. */
+  personality: string
   claude: boolean
   elevenlabs: boolean
   tts: string | null
@@ -58,6 +62,8 @@ export default function App() {
   const [booted, setBooted] = useState(false)
   const [connected, setConnected] = useState(false)
   const [voice, setVoice] = useState<VoiceState>('idle')
+  const [deep, setDeep] = useState(false)
+  const [persona, setPersona] = useState<string | undefined>(undefined)
   const [detail, setDetail] = useState<string | undefined>()
   const [muted, setMuted] = useState(false)
   const [exchanges, setExchanges] = useState<Exchange[]>([])
@@ -174,6 +180,14 @@ export default function App() {
         case 'ui.help':
           setHelp(p.show !== false)
           break
+        case 'ui.brain':
+          setDeep(p.deep === true)
+          log('sys', p.deep ? `Deep brain online (${String(p.brain)})` : 'Back to the quick brain')
+          break
+        case 'ui.personality':
+          setPersona(String(p.name))
+          log('sys', `Personality: ${String(p.name)}`)
+          break
         case 'ui.background':
           applyBackground(String(p.cmd))
           break
@@ -223,6 +237,7 @@ export default function App() {
         if (r.payload.memory) applyMemory(r.payload.memory)
         const caps = r.payload.capabilities
         if (!caps) return
+        if (caps.personality) setPersona(caps.personality)
         caps.notes?.forEach((n) => log('warn', n))
         // ElevenLabs is optional - Edge and Groq Whisper cover the whole loop for free -
         // so asking for it here reported OFFLINE on a setup that worked perfectly. What
@@ -301,7 +316,7 @@ export default function App() {
         <div className="hud">
           {SHOW_CARDS && (
             <>
-              <HudFrame connected={connected} startedAt={startedAt.current} />
+              <HudFrame connected={connected} startedAt={startedAt.current} deep={deep} persona={persona} />
               <div className="col-left">
                 <AgentCard state={eyeState} commands={turns} latency={null} connected={connected} />
                 <SystemCard />

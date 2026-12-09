@@ -104,8 +104,9 @@ def gate(text: str) -> tuple[bool, str]:
     rest = text[m.end() :].strip()
     if rest:
         return True, rest
-    # A bare "apex" is usually a mishearing, not a summons. "Hey apex" is a summons: (True, "").
-    return (True, "") if m.group("greet") else (False, "")
+    # The name on its own is a summons, the way you'd call a person: he answers and listens.
+    # (It used to need "hey apex", and calling "Apex." again and again got silence.)
+    return True, ""
 
 
 def acts(text: str) -> bool:

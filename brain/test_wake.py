@@ -44,13 +44,9 @@ def test_not_being_addressed(text):
 
 
 @pytest.mark.parametrize("text", ["apex", "Apex.", "APEX!", "  apex  ", "a pex"])
-def test_a_bare_wake_word_is_a_noise_not_a_summons(text):
-    """A lone "Apex" is more often a mishearing than a summons.
-
-    Requiring a word after it removes nearly every false wake for nothing, and the cost is
-    only that he can't be woken with no instruction - which does nothing anyway.
-    """
-    assert wake.gate(text) == (False, "")
+def test_a_bare_wake_word_is_a_summons(text):
+    """Calling "Apex." on its own wakes him, the way you'd call a person: he answers and listens."""
+    assert wake.gate(text) == (True, "")
 
 
 # ── acting without being spoken to ──

@@ -321,7 +321,11 @@ export default function WorkMode({
     }
   }, [voice, input])
   const findingsEnd = useRef<HTMLDivElement>(null)
-  useEffect(() => findingsEnd.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }), [task?.findings.length])
+  // Braces matter: newer Chromium (WebView2) returns a Promise from scrollIntoView, and an
+  // effect that returns it hands React a "cleanup" that isn't a function - crashing on unmount.
+  useEffect(() => {
+    findingsEnd.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
+  }, [task?.findings.length])
   const running = task && !task.done
   const pct = Math.round((task?.progress || 0) * 100)
   const icon = useMemo(() => ({ pending: '○', running: '◐', done: '●', failed: '✕' }), [])

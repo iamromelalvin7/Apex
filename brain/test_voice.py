@@ -482,11 +482,11 @@ def test_groq_falls_back_to_next_model_on_rate_limit():
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     r = Replier("groq", None, groq_key="k", http=http, memory=Memory(Path(tempfile.mkdtemp()) / "m.json"))
     assert asyncio.run(r.reply("hi")) == "Yes boss."
-    assert seen == ["openai/gpt-oss-120b", "llama-3.3-70b-versatile"]
+    assert seen == ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
     # The limited model rests; the next turn goes straight to the fallback.
     seen.clear()
     asyncio.run(r.reply("again"))
-    assert seen == ["llama-3.3-70b-versatile"]
+    assert seen == ["qwen/qwen3.8-27b"]
 
 
 def test_groq_all_limited_says_how_long():

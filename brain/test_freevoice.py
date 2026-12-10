@@ -477,3 +477,45 @@ def test_resampling_leaves_a_matching_rate_alone():
     pcm = np.arange(100, dtype=np.int16)
     assert fv.resample(pcm, fv.TTS_RATE) is pcm
     assert fv.resample(np.array([], dtype=np.int16), 22050).size == 0
+
+
+# ── Groq ears: the turbo overflow and the English pin ──
+def _stt_with(replies):
+    """A GroqSTT whose HTTP answers come from `replies` (model -> status), recording each call."""
+    import httpx
+
+    seen = []
+
+    def handle(req):
+        body = req.content.decode("latin-1")
+        model = "whisper-large-v3-turbo" if "whisper-large-v3-turbo" in body else "whisper-large-v3"
+        seen.append((model, 'name="language"' in body))
+        status = replies.get(model, 200)
+        if status == 429:
+            return httpx.Response(429, headers={"retry-after": "30"}, json={"error": "limited"})
+        return httpx.Response(200, json={"text": f"heard on {model}"})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    return fv.GroqSTT("k", http=http), seen
+
+
+def test_ears_pin_english_and_use_large_v3_first():
+    stt, seen = _stt_with({})
+    assert asyncio.run(stt.transcribe(b"wav")) == "heard on whisper-large-v3"
+    assert seen == [("whisper-large-v3", True)]
+
+
+def test_a_rate_limited_clip_is_heard_on_turbo_instead_of_lost():
+    stt, seen = _stt_with({"whisper-large-v3": 429})
+    assert asyncio.run(stt.transcribe(b"wav")) == "heard on whisper-large-v3-turbo"
+    # and while large-v3 rests, the next clip goes straight to turbo
+    assert asyncio.run(stt.transcribe(b"wav")) == "heard on whisper-large-v3-turbo"
+    assert [m for m, _ in seen] == ["whisper-large-v3", "whisper-large-v3-turbo", "whisper-large-v3-turbo"]
+
+
+def test_both_ears_limited_still_raises():
+    import httpx
+
+    stt, _ = _stt_with({"whisper-large-v3": 429, "whisper-large-v3-turbo": 429})
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(stt.transcribe(b"wav"))

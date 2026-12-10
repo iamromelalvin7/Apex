@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import threading
+import time
 import wave
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -44,6 +45,12 @@ TTS_RATE = 24000  # what Edge gives us, and what the Speaker is opened at
 # its tail was far worse (1983 ms against 1105 ms). On a hosted model the round trip and the
 # queue dominate, so the smaller model wins nothing and loses accuracy. Measured, not assumed.
 GROQ_STT_MODEL = os.environ.get("GROQ_STT_MODEL", "whisper-large-v3")
+# ...but turbo has its own rate limit (20 requests a minute each, on the free tier), so it is
+# the overflow: when large-v3 answers 429, the clip goes to turbo instead of being lost.
+GROQ_STT_OVERFLOW = os.environ.get("GROQ_STT_OVERFLOW", "whisper-large-v3-turbo")
+# Pinned to English: left to guess, Whisper turned TV chatter into Italian, Ukrainian, Chinese
+# and Urdu. Set GROQ_STT_LANGUAGE= (empty) to let it detect the language again.
+STT_LANGUAGE = os.environ.get("GROQ_STT_LANGUAGE", "en").strip()
 # Whisper leans hard on context. Seeding it with his name and the words this boss actually
 # uses is what keeps "Apex" from coming back as "a pecks" - fixes most of that for free.
 STT_PROMPT = os.environ.get(
@@ -886,23 +893,50 @@ class GroqSTT:
         model: str = GROQ_STT_MODEL,
         http: httpx.AsyncClient | None = None,
         prompt: str = STT_PROMPT,
+        overflow: str = GROQ_STT_OVERFLOW,
+        language: str = STT_LANGUAGE,
     ):
         self.model = model
         self.prompt = prompt
+        self.overflow = overflow if overflow and overflow != model else ""
+        self.language = language
+        self._resting: dict[str, float] = {}  # model -> monotonic time its rate limit lifts
         self.http = http or httpx.AsyncClient(
             timeout=httpx.Timeout(45.0, connect=CONNECT_TIMEOUT), transport=transport()
         )
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
     async def transcribe(self, wav: bytes) -> str:
-        r = await self.http.post(
-            f"{GROQ_URL}/audio/transcriptions",
-            headers=self.headers,
-            data={"model": self.model, "response_format": "json", "temperature": "0", "prompt": self.prompt},
-            files={"file": ("speech.wav", wav, "audio/wav")},
-        )
-        r.raise_for_status()
-        return str(r.json().get("text", "")).strip()
+        models = [m for m in (self.model, self.overflow) if m]
+        now = time.monotonic()
+        ready = [m for m in models if self._resting.get(m, 0) <= now] or models[:1]
+        for i, model in enumerate(ready):
+            data = {"model": model, "response_format": "json", "temperature": "0", "prompt": self.prompt}
+            if self.language:
+                data["language"] = self.language
+            r = await self.http.post(
+                f"{GROQ_URL}/audio/transcriptions",
+                headers=self.headers,
+                data=data,
+                files={"file": ("speech.wav", wav, "audio/wav")},
+            )
+            if r.status_code == 429 and i < len(ready) - 1:
+                self._resting[model] = now + _retry_seconds(r)
+                log.info("%s is rate-limited; hearing this one on %s", model, ready[i + 1])
+                continue
+            if r.status_code == 429:
+                self._resting[model] = now + _retry_seconds(r)
+            r.raise_for_status()
+            return str(r.json().get("text", "")).strip()
+        return ""
+
+
+def _retry_seconds(r: httpx.Response) -> float:
+    """How long a 429 says to wait, from its retry-after header (seconds), else 10."""
+    try:
+        return max(1.0, min(float(r.headers.get("retry-after", "10")), 120.0))
+    except ValueError:
+        return 10.0
 
 
 def is_permanent(e: Exception) -> bool:

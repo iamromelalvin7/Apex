@@ -36,6 +36,7 @@ except ImportError:  # anthropic is optional; an empty tuple simply never matche
 
 from memory import Memory
 from personality import Personality
+import toolpick
 
 log = logging.getLogger("brain.reply")
 
@@ -84,7 +85,10 @@ NO_THINKING: dict[str, Any] = {} if THINK else {"thinking": {"type": "disabled"}
 HISTORY_TO_LLM = int(os.environ.get("APEX_HISTORY", "12"))  # messages of recent chat sent with each turn
 # Groq's free tier limits each model separately (per minute and per day). When one is used up,
 # he moves on to the next instead of going quiet.
-GROQ_FALLBACKS = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "llama-3.1-8b-instant"]
+# Each model has its own free bucket (8,000 tokens a minute each), so the chain triples what the
+# free tier can say before the paid overflow. The Llama models that used to sit here were
+# retired by Groq and answered 404 (checked against /models, Dec 2026); Qwen 3.8 replaced them.
+GROQ_FALLBACKS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
 
 # The deep brain. Opus 4.6 thinks adaptively (it decides how much each turn deserves) and
 # `effort` sets how hard it may try. Deep mode is opted into for hard work, so it thinks;
@@ -236,6 +240,8 @@ class Replier:
             b.pop("reasoning_effort", None)
             if "gpt-oss" in model:
                 b["reasoning_effort"] = "low"  # keep voice replies snappy
+            elif "qwen3" in model:
+                b["reasoning_effort"] = "none"  # Qwen thinks by default; on a voice turn that's just delay
             r = await self.http.post(f"{self.base}/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, json=b)
             if r.status_code == 429 or (r.status_code in (400, 404) and model != self.model and "model" in r.text.lower()):
                 wait = _retry_after(r) if r.status_code == 429 else 3600.0
@@ -424,6 +430,11 @@ class Replier:
     def tools(self) -> list[dict[str, Any]]:
         return TOOLS + [schema for schema, _ in self.extra.values()]
 
+    def quick_tools(self, text: str) -> list[dict[str, Any]]:
+        """The tools sent with a Groq turn: see toolpick for why it isn't all of them."""
+        recent = " ".join(str(m.get("content", "")) for m in self.history[-2:])
+        return toolpick.pick(self.tools, text, recent)
+
     async def run_tool(self, name: str, args: dict[str, Any]) -> str:
         if name in self.extra:
             try:
@@ -542,7 +553,7 @@ class Replier:
             *self.history,
             {"role": "user", "content": text},
         ]
-        tools = [{"type": "function", "function": t} for t in self.tools]
+        tools = [{"type": "function", "function": t} for t in self.quick_tools(text)]
         for _ in range(MAX_TOOL_ROUNDS):
             body: dict[str, Any] = {
                 "model": self.model,
@@ -585,6 +596,8 @@ class Replier:
             b.pop("reasoning_effort", None)
             if "gpt-oss" in model:
                 b["reasoning_effort"] = "low"
+            elif "qwen3" in model:
+                b["reasoning_effort"] = "none"
             async with self.http.stream(
                 "POST", f"{self.base}/chat/completions", headers={"Authorization": f"Bearer {self.key}"}, json=b
             ) as r:
@@ -619,7 +632,7 @@ class Replier:
             *self.history,
             {"role": "user", "content": text},
         ]
-        tools = [{"type": "function", "function": t} for t in self.tools]
+        tools = [{"type": "function", "function": t} for t in self.quick_tools(text)]
         for _ in range(MAX_TOOL_ROUNDS):
             body: dict[str, Any] = {
                 "model": self.model,
